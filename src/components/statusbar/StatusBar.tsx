@@ -74,6 +74,7 @@ export function StatusBar() {
   const documentKind = useDocumentStore((state) => state.document.kind);
   const componentCount = useDocumentStore((state) => state.document.assembly?.components.length ?? 0);
   const geometryStatus = useGeometryStore((state) => state.status);
+  const failedFeatureCount = useGeometryStore((state) => Object.keys(state.errors).length);
   const geometryMessage = useGeometryStore((state) => state.message);
   const toast = useGeometryStore((state) => state.toast);
   const displayMode = useViewportStore((state) => state.displayMode);
@@ -218,7 +219,9 @@ export function StatusBar() {
                 ? "Rebuilding…"
                 : geometryStatus === "error"
                   ? "Rebuild failed"
-                  : "Model up to date")}
+                  : failedFeatureCount > 0
+                    ? `${failedFeatureCount} ${failedFeatureCount === 1 ? "feature has an error" : "features have errors"}`
+                    : "Model up to date")}
           </div>
         </>
       )}

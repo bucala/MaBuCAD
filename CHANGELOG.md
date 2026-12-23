@@ -34,6 +34,8 @@ an error on a feature that was wrong before; see "Opening older documents" below
 - **Shell** opened the opposite side as well as the chosen one.
 - **Draft** always failed with its default direction. The default is now X, and Z explains
   why it can't be drafted.
+- The status bar said "Model up to date" even when a feature had failed. It now shows how
+  many features have errors.
 - A reversed blind extrude cut its profile's holes only halfway through.
 
 ### Opening older documents

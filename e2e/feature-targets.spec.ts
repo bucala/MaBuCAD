@@ -22,6 +22,7 @@ test("Up To Surface asks for a face, then ends the feature on the picked one", a
   await ribbonButton(page, "Extruded Cut").click();
 
   await page.getByRole("button", { name: "Up To Surface" }).click();
+  await expect(page.getByTestId("geometry-status")).toHaveText("1 feature has an error", { timeout: 60_000 });
   const useFace = page.getByRole("button", { name: "Use Selected Face" });
   await expect(useFace).toBeDisabled();
 
