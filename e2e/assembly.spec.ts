@@ -55,7 +55,7 @@ test("an assembly places saved parts, moves one, and survives save/reopen", asyn
     formatVersion: number;
     document: { kind: string; assembly: { components: { grounded: boolean; transform: { position: number[] } }[] } };
   };
-  expect(saved.formatVersion).toBe(3);
+  expect(saved.formatVersion).toBe(4);
   expect(saved.document.kind).toBe("assembly");
   expect(saved.document.assembly.components.map((c) => c.grounded)).toEqual([true, false]);
   expect(saved.document.assembly.components[1]!.transform.position).toEqual([50, 0, 0]);
@@ -88,4 +88,83 @@ test("a reopened assembly flags components it can't re-read, and Relink restores
   await tree.getByRole("button", { name: /Relink/ }).click();
   await (await relinkChooser).setFiles(partPath);
   await expect(row).not.toContainText("File missing");
+});
+
+test("mates hold two components together, through editing, dragging and saving", async ({ page }) => {
+  await page.goto("/");
+  await createRectangleSketch(page);
+  await extrudeCurrentSketch(page);
+  const partPath = (await (await saveDocumentAs(page)).path())!;
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New" }).click();
+  await page.getByRole("dialog", { name: "New Document" }).getByRole("button", { name: /^Assembly/ }).click();
+  await page.getByRole("tab", { name: "Feature Manager" }).click();
+  const tree = page.getByTestId("assembly-tree");
+  const rows = tree.getByRole("treeitem");
+  await insertComponent(page, partPath);
+  await expect(rows).toHaveCount(1);
+  await insertComponent(page, partPath);
+  await expect(rows.nth(1)).toContainText("6 DOF");
+  const placement = page.getByTestId("component-placement");
+  const x = placement.getByLabel("X position");
+  expect(Number(await x.inputValue())).toBeGreaterThan(0); // beside the first, not on it
+
+  // Still looking straight at the Front plane: the parts sit side by side, 200 px wide.
+  const canvas = page.locator("canvas").first();
+  const mates = page.getByTestId("mate-list");
+  await ribbonButton(page, "Coincident").click();
+  await expect(mates).toContainText("Click a face or edge of the component to move");
+  await canvas.click({ position: { x: 751, y: 425 } }); // left edge of the second
+  await expect(mates).toContainText("Click a face or edge of another component");
+  await canvas.click({ position: { x: 701, y: 425 } }); // right edge of the first
+  await expect(mates.getByRole("option")).toHaveText(["Coincident1"]);
+  await expect(rows.nth(1)).toContainText("2 DOF");
+
+  // Front faces: level, and the shared edge keeps them so. A gap is refused, not half done.
+  await ribbonButton(page, "Distance").click();
+  await canvas.click({ position: { x: 800, y: 425 } });
+  await canvas.click({ position: { x: 600, y: 425 } });
+  const distance = mates.getByLabel("Mate distance");
+  await expect(distance).toHaveValue("0");
+  await distance.fill("15");
+  await distance.press("Enter");
+  await expect(page.getByText(/can't hold together with the other mates/)).toBeVisible();
+  await expect(distance).toHaveValue("0");
+
+  // Without the edge the same value goes through, and the component moves.
+  await mates.getByRole("option", { name: "Coincident1" }).click();
+  await mates.getByRole("button", { name: "Delete Mate" }).click();
+  await mates.getByRole("option", { name: "Distance1" }).click();
+  await distance.fill("15");
+  await distance.press("Enter");
+  await expect(distance).toHaveValue("15");
+  await rows.nth(1).click();
+  await expect(rows.nth(1)).toContainText("3 DOF");
+  expect(Math.abs(Number(await placement.getByLabel("Z position").inputValue()))).toBe(15);
+
+  // It slides sideways but can't be moved off its distance.
+  await x.fill("80");
+  await x.press("Enter");
+  await expect(x).toHaveValue("80");
+  const z = placement.getByLabel("Z position");
+  const held = await z.inputValue();
+  await z.fill("40");
+  await z.press("Enter");
+  await expect(z).toHaveValue(held);
+
+  // Escape while picking leaves everything as it is.
+  await ribbonButton(page, "Parallel").click();
+  await page.keyboard.press("Escape");
+  await expect(mates).not.toContainText("Click a face");
+  await expect(mates.getByRole("option")).toHaveCount(1);
+
+  const saved = JSON.parse(readFileSync((await (await saveDocumentAs(page)).path())!, "utf8")) as {
+    document: { assembly: { mates: { kind: string; value?: number }[] } };
+  };
+  expect(saved.document.assembly.mates.map((mate) => [mate.kind, mate.value])).toEqual([["distance", 15]]);
+
+  await mates.getByRole("option", { name: "Distance1" }).click();
+  await page.keyboard.press("Delete");
+  await expect(mates.getByRole("option")).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
 });

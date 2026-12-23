@@ -206,7 +206,7 @@ describe("migrateSavedDocument", () => {
 
   it("documents the supported version range in one place", () => {
     expect(MIN_SUPPORTED_FORMAT_VERSION).toBe(1);
-    expect(DOCUMENT_FORMAT_VERSION).toBe(3);
+    expect(DOCUMENT_FORMAT_VERSION).toBe(4);
   });
 
   it("carries a v2 file straight through the no-op v2 → v3 step", () => {
@@ -215,7 +215,7 @@ describe("migrateSavedDocument", () => {
     expect(migration.ok).toBe(true);
     if (migration.ok) {
       expect(migration.fromVersion).toBe(2);
-      expect(migration.saved.formatVersion).toBe(3);
+      expect(migration.saved.formatVersion).toBe(DOCUMENT_FORMAT_VERSION);
       expect(migration.saved.document.name).toBe("Part1");
     }
   });
@@ -267,6 +267,42 @@ describe("assembly documents", () => {
     const stray = validDocument();
     (stray.document as Record<string, unknown>).assembly = { components: [] };
     expect(validateSavedDocument(stray).ok).toBe(false);
+  });
+
+  it("checks an assembly's mates", () => {
+    const ref = { kind: "face", point: [0, 0, 0], names: [["a"]], near: [] };
+    const good = {
+      id: "m1",
+      name: "Distance1",
+      kind: "distance",
+      ends: [{ componentId: "comp-1", ref }, { componentId: "comp-2", ref }],
+      aligned: false,
+      value: 5,
+    };
+    const check = (mates: unknown) => {
+      const file = assemblyDocument([component({ id: "comp-1" }), component({ id: "comp-2" })]);
+      const { document } = file as { document: { assembly: Record<string, unknown> } };
+      document.assembly.mates = mates;
+      return validateSavedDocument(file).ok;
+    };
+    const offset = { position: [0, 0, 0], quaternion: [0, 0, 0, 1] };
+    const lock = { ...good, kind: "lock", ends: [{ componentId: "comp-1" }, { componentId: "comp-2" }], offset };
+    expect(check([good, { ...lock, id: "m2" }])).toBe(true);
+    expect(check([])).toBe(true);
+    for (const bad of [
+      { ...good, kind: "gear" },
+      { ...good, value: undefined },
+      { ...good, aligned: undefined },
+      { ...good, ends: [good.ends[0]] },
+      { ...good, ends: [good.ends[0], good.ends[0]] },
+      { ...good, ends: [good.ends[0], { componentId: "gone", ref }] },
+      { ...good, ends: [good.ends[0], { componentId: "comp-2" }] },
+      { ...lock, offset: { position: [0, 0, 0], quaternion: [0, 0, 0, 0] } },
+    ]) {
+      expect(check([bad])).toBe(false);
+    }
+    expect(check([good, good])).toBe(false);
+    expect(check({})).toBe(false);
   });
 
   it("accepts well-formed selections and rejects malformed ones", () => {

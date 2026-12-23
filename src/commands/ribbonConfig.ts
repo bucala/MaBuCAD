@@ -267,8 +267,8 @@ export const RIBBON_TABS: RibbonTab[] = [
         id: "assembly-mates",
         label: "Mates",
         items: [
-          { id: "mate.coincident", label: "Coincident", icon: Anchor, size: "large", description: "Make faces, edges or vertices touch" },
-          { id: "mate.concentric", label: "Concentric", icon: Diameter, size: "large", description: "Align cylindrical faces on a common axis" },
+          { id: "mate.coincident", label: "Coincident", icon: Anchor, size: "large", description: "Make faces or edges touch or line up" },
+          { id: "mate.concentric", label: "Concentric", icon: Diameter, size: "large", description: "Put round faces or edges on a common axis" },
           { id: "mate.parallel", label: "Parallel", icon: Columns3, size: "small", description: "Keep two faces or edges parallel" },
           { id: "mate.distance", label: "Distance", icon: Ruler, size: "small", description: "Hold a fixed offset between entities" },
           { id: "mate.angle", label: "Angle", icon: Triangle, size: "small", description: "Hold a fixed angle between entities" },

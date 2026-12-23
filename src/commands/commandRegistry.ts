@@ -7,6 +7,7 @@ import { edgeRefFromMesh, faceRefFromMesh } from "@/topology/meshRefs";
 import type { TopoRef } from "@/topology/topoRef";
 import { isSketchablePlane, worldToSketch } from "@/sketch/planeBasis";
 import { selectComponentNow, selectedComponentIdNow } from "@/state/assemblyStore";
+import { mateSessionNow } from "@/state/mateStore";
 import { DEFAULT_PLANE_IDS, useDocumentStore } from "@/state/documentStore";
 import { useGeometryStore } from "@/state/geometryStore";
 import { useInspectStore } from "@/state/inspectStore";
@@ -16,6 +17,7 @@ import { useTemplateStore } from "@/state/templateStore";
 import { useViewportStore } from "@/state/viewportStore";
 
 import { runInsertComponent, runUpdateComponents } from "./assemblyCommands";
+import { removeMate, startMate } from "./mateCommands";
 import { runOpenDocument, runSaveDocument, runSaveDocumentAs } from "./documentIO";
 import {
   runInsertBomTable,
@@ -442,6 +444,12 @@ const DIRECT_COMMANDS: Record<string, () => void> = {
 
   "assembly.insert": () => void runInsertComponent(),
   "assembly.update": runUpdateComponents,
+  "mate.coincident": () => startMate("coincident"),
+  "mate.concentric": () => startMate("concentric"),
+  "mate.parallel": () => startMate("parallel"),
+  "mate.distance": () => startMate("distance"),
+  "mate.angle": () => startMate("angle"),
+  "mate.lock": () => startMate("lock"),
 
   "drawing.model-view": () => void runInsertModelView(),
   "drawing.update-views": () => void runUpdateViews(),
@@ -494,6 +502,11 @@ const DIRECT_COMMANDS: Record<string, () => void> = {
     const sketchState = useSketchStore.getState();
     if (sketchState.activeSketchId) {
       sketchState.deleteSelection();
+      return;
+    }
+    const selectedMate = mateSessionNow()?.selectedId;
+    if (selectedMate) {
+      removeMate(selectedMate);
       return;
     }
     const selectedComponent = selectedComponentIdNow();

@@ -7,6 +7,33 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Assembly mates (v0.38.0)
+
+### Added
+- **Mates** between components: **Coincident**, **Concentric**, **Parallel**, **Distance**,
+  **Angle** and **Lock**. Choose one on the Assembly tab, then click a face or edge of each
+  component. The first one clicked moves, unless other mates or grounding hold it.
+- A new Distance or Angle starts at the value the components have now, so nothing jumps.
+- The **Mates** list shows every mate. Select one to highlight what it joins, change its value,
+  **Flip** it, suppress it or delete it.
+- Each component shows how freely it can still move, from 6 DOF down to **Fully placed**.
+- Dragging and typed positions respect mates: a component moves only where they allow, and
+  takes along whatever is mated to it.
+- Editing and saving a part moves the components mated to it after **Update Components**.
+
+### Changed
+- A newly inserted component is placed beside the others, not on top of them.
+- Files are saved in format version 4. Older files open as before; older versions of the app
+  refuse the new files, because they would lose the mates and the named selections from
+  v0.37.0.
+
+### Good to know
+- A mate that can't hold together with the others is refused, and nothing moves. If a part
+  edit causes the conflict, the mate is marked **Doesn't hold**. If the edit removes the
+  picked face, the mate is marked **Face or edge missing** and its component stays put.
+- Mates join faces and edges of components. The assembly's own origin planes and single
+  vertices can't be picked yet.
+
 ## 2026-12-23 — Picked edges, faces and axes that stay picked (v0.37.0)
 
 A selection used to be a point in space, so it was lost, or landed on something else, as soon

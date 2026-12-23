@@ -9,7 +9,7 @@ import { useGeometryStore } from "@/state/geometryStore";
 import { useViewportStore } from "@/state/viewportStore";
 import { useWorkspaceStore } from "@/state/workspaceStore";
 
-import { transformToMatrix } from "../model/AssemblyModel";
+import { transformToMatrix } from "@/assembly/transforms";
 
 import { DEFAULT_CAMERA_POSITION, DOCUMENT_SCALE } from "../constants";
 

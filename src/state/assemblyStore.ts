@@ -5,6 +5,7 @@ import { loadPartMesh } from "@/kernel/componentLoader";
 import type { MeshData } from "@/kernel/rebuild";
 import type { AssemblyComponent } from "@/types/document";
 
+import { useMateStore } from "./mateStore";
 import { useWorkspaceStore } from "./workspaceStore";
 
 /**
@@ -156,6 +157,8 @@ export function selectedComponentIdNow(): string | null {
 
 /** Selects a component of the active tab (or clears the selection). */
 export function selectComponentNow(componentId: string | null): void {
+  // One selection at a time, so Delete never removes something other than what was clicked.
+  if (componentId) useMateStore.getState().selectMate(null);
   useAssemblyStore.getState().selectComponent(useWorkspaceStore.getState().activeId, componentId);
 }
 

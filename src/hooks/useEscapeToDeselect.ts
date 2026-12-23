@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { selectComponentNow, selectedComponentIdNow } from "@/state/assemblyStore";
 import { useDocumentStore } from "@/state/documentStore";
 import { useDrawingToolStore } from "@/state/drawingToolStore";
+import { mateSessionNow, useMateStore } from "@/state/mateStore";
 import { useSketchStore } from "@/state/sketchStore";
 import { useViewportStore } from "@/state/viewportStore";
 
@@ -23,7 +24,8 @@ import { useViewportStore } from "@/state/viewportStore";
  *    it). This is the counterpart of the property panel's own Cancel button, and it comes
  *    before clearing the selection for the same reason the sketch tool does: losing an
  *    unwanted half-configured feature matters more than losing a highlight.
- * 5. Otherwise, a sketch or feature selection exists → clear it.
+ * 5. A mate is being picked or is selected → drop it.
+ * 6. Otherwise, a sketch or feature selection exists → clear it.
  *
  * Skipped while a form field has focus (an open `<input>`/`<textarea>`/`<select>`) so
  * Escape can do its ordinary "cancel editing this field" job instead — components that
@@ -69,6 +71,12 @@ export function useEscapeToDeselect() {
         useViewportStore.getState().setPicking(null);
         useViewportStore.getState().setHolePlacementActive(false);
         documentState.endFeatureEdit("cancel");
+        return;
+      }
+
+      const mateSession = mateSessionNow();
+      if (mateSession?.picking || mateSession?.selectedId) {
+        useMateStore.getState().selectMate(null);
         return;
       }
 

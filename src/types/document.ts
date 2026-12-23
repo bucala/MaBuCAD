@@ -892,10 +892,41 @@ export interface AssemblyComponent {
   suppressed?: boolean;
 }
 
-/** Present only when `CadDocument.kind === "assembly"`. Phase 1 is placement only — mates
- * come later and will be added as an optional sibling of `components`. */
+export type MateKind = "coincident" | "concentric" | "parallel" | "distance" | "angle" | "lock";
+
+/** One side of a mate: a face or edge of a component, in that component's own coordinates.
+ * A Lock holds the whole component, so it has no `ref`. */
+export interface MateEnd {
+  componentId: string;
+  ref?: TopoRef;
+}
+
+/**
+ * A relation the assembly keeps between two components. Component transforms are stored
+ * already satisfying their mates; `assembly/mates.ts` solves again after anything they
+ * depend on changes.
+ */
+export interface AssemblyMate {
+  id: string;
+  /** Shown in the mate list, e.g. "Coincident1". */
+  name: string;
+  kind: MateKind;
+  ends: [MateEnd, MateEnd];
+  /** Whether the two sides point the same way (two axes, two faces lying flush) rather than
+   * at each other (two faces touching). */
+  aligned: boolean;
+  /** `distance`: mm, negative on the far side of a face. `angle`: degrees. */
+  value?: number;
+  /** `lock` only: where the second component sits, in the first one's coordinates. */
+  offset?: ComponentTransform;
+  suppressed?: boolean;
+}
+
+/** Present only when `CadDocument.kind === "assembly"`. */
 export interface AssemblyData {
   components: AssemblyComponent[];
+  /** Absent in assemblies saved before mates existed. */
+  mates?: AssemblyMate[];
 }
 
 export interface CadDocument {

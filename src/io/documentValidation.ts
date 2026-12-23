@@ -23,7 +23,7 @@ export interface SavedDocument {
  * envelope grows a field. A version *ahead* of this one is still refused — that file was
  * written by an app with changes this build cannot know about.
  */
-export const DOCUMENT_FORMAT_VERSION = 3;
+export const DOCUMENT_FORMAT_VERSION = 4;
 /** Oldest version this build can still read and migrate forward from. */
 export const MIN_SUPPORTED_FORMAT_VERSION = 1;
 
@@ -46,6 +46,10 @@ const MIGRATIONS: Record<number, (draft: Record<string, unknown>) => Record<stri
   // there is nothing to fill — the bump exists so a v2-only build *refuses* an assembly
   // file rather than opening it as an empty part and dropping its components on save.
   2: (draft) => draft,
+  // v3 → v4: assemblies gain mates, and features gain named edge/face selections. Both are
+  // optional, so again nothing to fill; a v3-only build would drop the mates on its next
+  // edit and round every edge of a fillet whose selection it can't read.
+  3: (draft) => draft,
 };
 
 export type SavedDocumentMigration =
@@ -265,7 +269,45 @@ function validateAssembly(value: unknown): string | null {
     }
   }
 
+  const { mates } = value as Record<string, unknown>;
+  if (mates === undefined) return null;
+  if (!Array.isArray(mates)) return "the mate list is not a list";
+  const mateIds = new Set<string>();
+  for (const raw of mates) {
+    if (typeof raw !== "object" || raw === null) return "a mate is not an object";
+    const mate = raw as Record<string, unknown>;
+    if (typeof mate.id !== "string" || mate.id.length === 0) return "a mate has no id";
+    if (mateIds.has(mate.id)) return `mate id "${mate.id}" is used twice`;
+    mateIds.add(mate.id);
+    if (typeof mate.name !== "string") return `mate "${mate.id}" has no name`;
+    if (typeof mate.kind !== "string" || !MATE_KINDS.has(mate.kind)) return `mate "${mate.id}" has an unknown kind`;
+    if (typeof mate.aligned !== "boolean") return `mate "${mate.id}" has no alignment`;
+    if (mate.suppressed !== undefined && typeof mate.suppressed !== "boolean") {
+      return `mate "${mate.id}" has a non-boolean suppressed flag`;
+    }
+
+    const ends = mate.ends as unknown;
+    const isEnd = (end: unknown) => {
+      const { componentId, ref } = (end ?? {}) as Record<string, unknown>;
+      return typeof componentId === "string" && ids.has(componentId) && (mate.kind === "lock" || isTopoRef(ref));
+    };
+    if (!Array.isArray(ends) || ends.length !== 2 || !ends.every(isEnd) || ends[0].componentId === ends[1].componentId) {
+      return `mate "${mate.id}" does not join two components`;
+    }
+    if ((mate.kind === "distance" || mate.kind === "angle") && !Number.isFinite(mate.value)) {
+      return `mate "${mate.id}" has no value`;
+    }
+    if (mate.kind === "lock" && !isTransform(mate.offset)) return `mate "${mate.id}" has an invalid offset`;
+  }
+
   return null;
+}
+
+const MATE_KINDS: ReadonlySet<string> = new Set(["coincident", "concentric", "parallel", "distance", "angle", "lock"]);
+
+function isTransform(value: unknown): boolean {
+  const { position, quaternion } = (value ?? {}) as Record<string, unknown>;
+  return isFiniteTuple(position, 3) && isFiniteTuple(quaternion, 4) && Math.hypot(...(quaternion as number[])) > 1e-9;
 }
 
 const ENTITY_KINDS: ReadonlySet<string> = new Set(["line", "circle", "arc", "spline", "point"]);

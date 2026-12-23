@@ -1,9 +1,14 @@
+import { Box3 } from "three";
+
+import { transformToMatrix } from "@/assembly/transforms";
 import { openFile } from "@/io/files";
 import { PART_FILE_EXTENSION, partBaseName } from "@/io/partFiles";
 import { loadPartMesh, type LoadedPartMesh } from "@/kernel/componentLoader";
+import type { MeshData } from "@/kernel/rebuild";
 import { activeTabIdNow, selectComponentNow, sourceKeyOf, useAssemblyStore } from "@/state/assemblyStore";
 import { useDocumentStore } from "@/state/documentStore";
 import { useGeometryStore } from "@/state/geometryStore";
+import type { ComponentTransform } from "@/types/document";
 
 /**
  * Assembly commands. Components reference saved Part files the same way a Drawing's
@@ -35,6 +40,24 @@ async function pickPart(
   }
 }
 
+/** Where to put a new component: in the origin, or once something is there, to the right of
+ * everything — on top of another part neither could be seen or clicked. */
+function besideOthers(mesh: MeshData): ComponentTransform["position"] {
+  const components = useDocumentStore.getState().document.assembly?.components ?? [];
+  const loaded = useAssemblyStore.getState().tabs[activeTabIdNow()] ?? {};
+  const right = new Box3();
+  for (const { id, transform, suppressed } of components) {
+    const placed = suppressed ? null : loaded[id]?.mesh;
+    if (placed) right.union(boundsOf(placed).applyMatrix4(transformToMatrix(transform)));
+  }
+  if (right.isEmpty()) return [0, 0, 0];
+  const own = boundsOf(mesh);
+  const gap = 0.25 * (own.max.x - own.min.x);
+  return [Math.ceil(right.max.x + gap - own.min.x), 0, 0];
+}
+
+const boundsOf = (mesh: MeshData) => new Box3().setFromArray(mesh.positions);
+
 export async function runInsertComponent(): Promise<void> {
   const { document } = useDocumentStore.getState();
   if (document.kind !== "assembly") return;
@@ -44,7 +67,7 @@ export async function runInsertComponent(): Promise<void> {
   if (!picked) return;
 
   const source = { fileName: picked.name, path: picked.path };
-  const id = useDocumentStore.getState().addComponent(source, partBaseName(picked.name));
+  const id = useDocumentStore.getState().addComponent(source, partBaseName(picked.name), besideOthers(picked.loaded.mesh));
   if (!id) return;
   useAssemblyStore.getState().seedComponent(tabId, id, sourceKeyOf(source), picked.loaded.mesh);
   selectComponentNow(id);

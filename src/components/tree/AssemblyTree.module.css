@@ -130,3 +130,20 @@
   color: var(--text-tertiary);
   font-size: var(--font-size-caption);
 }
+
+.mates {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--stroke-divider);
+}
+
+.picking {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: var(--space-1) var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+}

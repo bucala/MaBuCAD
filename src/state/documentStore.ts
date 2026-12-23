@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { DEFAULT_PROJECTION_METHOD, moveAlignedViews, repositionStandardViews } from "@/commands/drawingViewLayout";
 import type {
   AssemblyComponent,
+  AssemblyMate,
   CadDocument,
   ComponentTransform,
   DocumentKind,
@@ -56,7 +57,17 @@ function mapComponent(
     if (updated !== component) changed = true;
     return updated;
   });
-  return changed ? { ...document, assembly: { components: next } } : document;
+  return changed ? { ...document, assembly: { ...document.assembly, components: next } } : document;
+}
+
+/** Puts components where a solve placed them; the same document when nothing moved. */
+function placeComponents(document: CadDocument, transforms: ReadonlyMap<string, ComponentTransform>): CadDocument {
+  if (!document.assembly || transforms.size === 0) return document;
+  const components = document.assembly.components.map((component) => {
+    const transform = transforms.get(component.id);
+    return transform && !component.grounded ? { ...component, transform } : component;
+  });
+  return { ...document, assembly: { ...document.assembly, components } };
 }
 
 /** Raises the shared id counter to at least `atLeast`, never lowers it — called from
@@ -282,9 +293,13 @@ interface DocumentStore {
   setDrawingSheet: (drawing: DrawingSheetData) => void;
 
   /** Adds a component referencing a saved Part file and returns its id. The first
-   * component of an assembly is grounded; every component starts at the origin. A no-op
+   * component of an assembly is grounded. It starts at `position`, or the origin. A no-op
    * (returning null) unless the active document is an Assembly. */
-  addComponent: (source: AssemblyComponent["source"], baseName: string) => string | null;
+  addComponent: (
+    source: AssemblyComponent["source"],
+    baseName: string,
+    position?: ComponentTransform["position"],
+  ) => string | null;
   /** Moves/rotates one component. Ignored for a grounded component. Inside a
    * `beginDragEdit` gesture (the viewport gizmo) a whole drag is one undo step. */
   setComponentTransform: (id: string, transform: ComponentTransform) => void;
@@ -294,6 +309,13 @@ interface DocumentStore {
     patch: Partial<Pick<AssemblyComponent, "name" | "grounded" | "suppressed" | "source">>,
   ) => void;
   removeComponent: (id: string) => void;
+  /** Moves several components as one undo step — a drag that others follow. */
+  setComponentTransforms: (transforms: ReadonlyMap<string, ComponentTransform>) => void;
+  /** Replaces the mate list and moves components to where it puts them, as one undo step. */
+  setMates: (mates: AssemblyMate[], transforms: ReadonlyMap<string, ComponentTransform>) => void;
+  /** Moves components because a part they are mated to changed. A consequence of an edit in
+   * another document, so it takes no undo step. */
+  settleComponents: (transforms: ReadonlyMap<string, ComponentTransform>) => void;
 
   /** Patches one placed view (drag repositioning, or any other single-view edit) without
    * the caller needing the rest of `drawing` in hand — a no-op if the active document
@@ -801,7 +823,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
 
     setDrawingSheet: (drawing) => commit((document) => ({ ...document, drawing })),
 
-    addComponent: (source, baseName) => {
+    addComponent: (source, baseName, position = [0, 0, 0]) => {
       const { document } = get();
       if (document.kind !== "assembly" || !document.assembly) return null;
       const components = document.assembly.components;
@@ -811,12 +833,12 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
         id,
         name: `${baseName}<${instance}>`,
         source,
-        transform: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+        transform: { position, quaternion: [0, 0, 0, 1] },
         grounded: components.length === 0,
       };
       commit((current) => ({
         ...current,
-        assembly: { components: [...(current.assembly?.components ?? []), component] },
+        assembly: { ...current.assembly, components: [...(current.assembly?.components ?? []), component] },
       }));
       return id;
     },
@@ -830,8 +852,27 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
       commit((document) => {
         const components = document.assembly?.components;
         if (!components?.some((c) => c.id === id)) return document;
-        return { ...document, assembly: { components: components.filter((c) => c.id !== id) } };
+        const mates = document.assembly?.mates?.filter(({ ends }) => ends.every((end) => end.componentId !== id));
+        return {
+          ...document,
+          assembly: { components: components.filter((c) => c.id !== id), ...(mates ? { mates } : {}) },
+        };
       }),
+
+    setComponentTransforms: (transforms) => commit((document) => placeComponents(document, transforms)),
+
+    setMates: (mates, transforms) =>
+      commit((document) =>
+        document.assembly
+          ? placeComponents({ ...document, assembly: { ...document.assembly, mates } }, transforms)
+          : document,
+      ),
+
+    settleComponents: (transforms) => {
+      const { document } = get();
+      const next = placeComponents(document, transforms);
+      if (next !== document) set({ document: next });
+    },
 
     updateDrawingView: (id, patch) =>
       commit((document) => {
