@@ -82,6 +82,34 @@ export function facePlaneFromMesh(mesh: FaceMesh, faceId: number): FacePlane | n
   return { point: centroid, normal };
 }
 
+/**
+ * A point that really lies on a planar mesh face, with the face's outward normal — or null
+ * for a curved one. Unlike `FacePlane.point`, a centroid that falls into the hole of a
+ * ring-shaped face, this is the middle of the face's largest triangle.
+ */
+export function pointOnPlanarFace(
+  mesh: FaceMesh,
+  faceId: number,
+): { point: [number, number, number]; normal: [number, number, number] } | null {
+  const plane = facePlaneFromMesh(mesh, faceId);
+  const group = mesh.faceGroups.find((candidate) => candidate.id === faceId);
+  if (!plane || !group) return null;
+
+  let largest = -1;
+  let point = plane.point;
+  for (let i = group.start; i + 2 < group.start + group.count; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((corner) =>
+      new Vector3().fromArray(mesh.positions as number[], mesh.indices[i + corner]! * 3),
+    ) as [Vector3, Vector3, Vector3];
+    const area = new Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a)).lengthSq();
+    if (area > largest) {
+      largest = area;
+      point = a.add(b).add(c).divideScalar(3);
+    }
+  }
+  return { point: point.toArray(), normal: plane.normal.toArray() };
+}
+
 /** What a reference plane flush with a face needs: its `parents` and `parameters`. */
 export interface FacePlaneSpec {
   parents: string[];

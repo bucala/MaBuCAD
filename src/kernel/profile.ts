@@ -1,25 +1,38 @@
 import { arcMidpoint, pointById } from "@/sketch/sketchModel";
-import type { ArcEntity, LineEntity, Sketch, SketchPoint } from "@/sketch/types";
+import { sampleSpans, splineSpans, type BezierSpan } from "@/sketch/splineCurve";
+import type { ArcEntity, LineEntity, Sketch, SketchPoint, SplineEntity } from "@/sketch/types";
 
 /** One edge of a walked loop, exact enough for the kernel to draw it. */
 export type LoopSegment =
   | { kind: "line"; to: { x: number; y: number } }
-  | { kind: "arc"; to: { x: number; y: number }; mid: { x: number; y: number } };
+  | { kind: "arc"; to: { x: number; y: number }; mid: { x: number; y: number } }
+  | { kind: "spline"; to: { x: number; y: number }; spans: BezierSpan[] };
 
 export interface Loop {
   /** Ordered points around the loop, first point not repeated at the end. */
   points: { x: number; y: number }[];
   /** The edge from `points[i]` to `points[(i + 1) % points.length]`, same length as `points`. */
   segments: LoopSegment[];
-  /** Signed area; the sign gives the winding direction. */
+  /** The boundary as a fine polygon that follows curved edges. For area and containment
+   * decisions only — the kernel draws `segments`. */
+  outline: { x: number; y: number }[];
+  /** Signed area of `outline`; the sign gives the winding direction. */
   signedArea: number;
   /** The sketch entity id each segment in `segments` was walked from, same length/order —
-   * lets a caller (`profileRegions`'s optional filter) tell which loop a given entity
+   * lets a caller (`profileRegionGroups`'s optional filter) tell which loop a given entity
    * belongs to without re-walking the sketch. */
   entityIds: string[];
 }
 
-type EdgeEntity = LineEntity | ArcEntity;
+type EdgeEntity = LineEntity | ArcEntity | SplineEntity;
+
+/** The two point ids an edge joins; the same id twice for a spline closed on itself. */
+function edgeEnds(edge: EdgeEntity): [string, string] {
+  return edge.kind === "spline" ? [edge.points[0]!, edge.points[edge.points.length - 1]!] : [edge.start, edge.end];
+}
+
+/** Straight pieces an arc is split into for `Loop.outline`. */
+const ARC_OUTLINE_STEPS = 16;
 
 /**
  * Extracts the closed loops of a sketch as ordered point rings.
@@ -27,20 +40,21 @@ type EdgeEntity = LineEntity | ArcEntity;
  * A profile is stored as unordered lines and arcs sharing endpoints, but extruding needs
  * each loop walked in order. Because coincident points are the *same* point rather than
  * two points tied by a constraint, walking is a plain graph traversal with no tolerance
- * guessing. Lines and arcs are walked uniformly — both have a plain `start`/`end` — and
+ * guessing. Lines, arcs and splines are walked uniformly by their two end points, and
  * only the final `segments` step distinguishes them, since that's the only place the
- * distinction (straight vs. curved) actually matters.
+ * distinction (which curve) actually matters.
  */
 export function extractLoops(sketch: Sketch): Loop[] {
   const edges = sketch.entities.filter(
     (entity): entity is EdgeEntity =>
-      (entity.kind === "line" || entity.kind === "arc") && !entity.construction,
+      (entity.kind === "line" || entity.kind === "arc" || (entity.kind === "spline" && entity.points.length >= 2)) &&
+      !entity.construction,
   );
 
   // pointId -> edge ids touching it
   const incident = new Map<string, string[]>();
   for (const edge of edges) {
-    for (const pointId of [edge.start, edge.end]) {
+    for (const pointId of edgeEnds(edge)) {
       const list = incident.get(pointId);
       if (list) list.push(edge.id);
       else incident.set(pointId, [edge.id]);
@@ -57,7 +71,8 @@ export function extractLoops(sketch: Sketch): Loop[] {
     const ring: SketchPoint[] = [];
     const ringEdges: EdgeEntity[] = [];
     let currentEdge: EdgeEntity | undefined = seed;
-    let currentPoint = seed.start;
+    const [seedStart] = edgeEnds(seed);
+    let currentPoint = seedStart;
 
     while (currentEdge && !visited.has(currentEdge.id)) {
       visited.add(currentEdge.id);
@@ -69,7 +84,7 @@ export function extractLoops(sketch: Sketch): Loop[] {
 
       const activeEdgeId: string = currentEdge.id;
       const nextPointId: string =
-        currentEdge.start === currentPoint ? currentEdge.end : currentEdge.start;
+        edgeEnds(currentEdge)[0] === currentPoint ? edgeEnds(currentEdge)[1] : edgeEnds(currentEdge)[0];
 
       // Step to the other unvisited edge at this vertex. A vertex shared by more than two
       // edges is ambiguous, so the first unvisited one wins — enough for the profiles the
@@ -85,15 +100,24 @@ export function extractLoops(sketch: Sketch): Loop[] {
 
     // A ring only counts as a loop when the walk returned to where it began. Two edges is
     // enough once arcs are involved (a line and an arc sharing both endpoints, say), unlike
-    // a lines-only loop where two straight segments could only ever retrace each other.
-    const closesBack =
-      ring.length >= 2 && (incident.get(currentPoint) ?? []).includes(seed.id);
+    // a lines-only loop where two straight segments could only ever retrace each other —
+    // and one is enough for a spline whose last point is its first.
+    const closesBack = currentPoint === seedStart && (ring.length >= 2 || seed.kind === "spline");
 
     if (closesBack) {
       const points = ring.map((point) => ({ x: point.x, y: point.y }));
       const segments = ringEdges.map((edge, index): LoopSegment => {
         const to = points[(index + 1) % points.length];
         if (edge.kind === "line") return { kind: "line", to };
+
+        if (edge.kind === "spline") {
+          const through = edge.points
+            .map((id) => pointById(sketch, id))
+            .filter((point): point is SketchPoint => point !== undefined);
+          // The walk may traverse the spline from its far end.
+          if (edgeEnds(edge)[0] !== ring[index].id) through.reverse();
+          return { kind: "spline", to, spans: splineSpans(through) };
+        }
 
         const centre = pointById(sketch, edge.center);
         const start = pointById(sketch, edge.start);
@@ -107,10 +131,12 @@ export function extractLoops(sketch: Sketch): Loop[] {
         return { kind: "arc", to, mid };
       });
 
+      const outline = loopOutline(points, segments);
       loops.push({
         points,
         segments,
-        signedArea: loopSignedArea(points, segments),
+        outline,
+        signedArea: signedArea(outline),
         entityIds: ringEdges.map((edge) => edge.id),
       });
     }
@@ -151,30 +177,48 @@ export function signedArea(points: { x: number; y: number }[]): number {
   return total / 2;
 }
 
-/** Shoelace contribution of two consecutive points, halved at the end by the caller. */
-const shoelaceTerm = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-  a.x * b.y - b.x * a.y;
-
 /**
- * Signed area of a loop's exact boundary, not just the straight-edged polygon through its
- * vertices — an arc's bulge can otherwise be significant enough to rank a region's size
- * wrongly (whether it is the outer boss or an inner hole). Each arc edge contributes its
- * own midpoint as one extra shoelace sample, splitting that edge into two straight
- * sub-edges through it; every other edge is exact already.
+ * A loop's boundary as a polygon that follows its arcs and splines. The straight-edged
+ * polygon through the vertices alone can rank a region's size wrongly, and for a loop of
+ * two edges (a line closed by an arc or a spline) it encloses nothing at all.
  */
-function loopSignedArea(points: { x: number; y: number }[], segments: LoopSegment[]): number {
-  let total = 0;
-  for (let index = 0; index < points.length; index += 1) {
-    const current = points[index];
+function loopOutline(points: { x: number; y: number }[], segments: LoopSegment[]): { x: number; y: number }[] {
+  return points.flatMap((from, index) => {
     const segment = segments[index];
+    // Each segment contributes its start and interior; its end is the next one's start.
+    if (segment.kind === "spline") return [from, ...sampleSpans(from, segment.spans).slice(0, -1)];
+    if (segment.kind === "arc") return [from, ...arcInterior(from, segment.mid, segment.to)];
+    return [from];
+  });
+}
 
-    if (segment.kind === "arc") {
-      total += shoelaceTerm(current, segment.mid) + shoelaceTerm(segment.mid, segment.to);
-    } else {
-      total += shoelaceTerm(current, segment.to);
-    }
-  }
-  return total / 2;
+/** Points strictly inside the arc from `a` through `mid` to `b`. */
+function arcInterior(
+  a: { x: number; y: number },
+  mid: { x: number; y: number },
+  b: { x: number; y: number },
+): { x: number; y: number }[] {
+  const mx = mid.x - a.x;
+  const my = mid.y - a.y;
+  const bx = b.x - a.x;
+  const by = b.y - a.y;
+  const cross = 2 * (mx * by - my * bx);
+  if (Math.abs(cross) < 1e-12) return [mid];
+  const midSq = mx * mx + my * my;
+  const endSq = bx * bx + by * by;
+  const cx = a.x + (by * midSq - my * endSq) / cross;
+  const cy = a.y + (mx * endSq - bx * midSq) / cross;
+  const radius = Math.hypot(a.x - cx, a.y - cy);
+  const angle = (point: { x: number; y: number }) => Math.atan2(point.y - cy, point.x - cx);
+  const turn = (from: number, to: number) => (((to - from) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+
+  const start = angle(a);
+  const counterClockwise = turn(start, angle(mid)) < turn(start, angle(b));
+  const sweep = counterClockwise ? turn(start, angle(b)) : -turn(angle(b), start);
+  return Array.from({ length: ARC_OUTLINE_STEPS - 1 }, (_, i) => {
+    const at = start + (sweep * (i + 1)) / ARC_OUTLINE_STEPS;
+    return { x: cx + radius * Math.cos(at), y: cy + radius * Math.sin(at) };
+  });
 }
 
 export interface ProfileRegions {
@@ -192,28 +236,25 @@ const areaOf = (region: Loop | CircleLoop): number =>
 export const regionEntityIds = (region: Loop | CircleLoop): string[] =>
   "radius" in region ? [region.entityId] : region.entityIds;
 
-/** A representative point for containment testing — a circle's own centre, or a polygon
- * loop's centroid. Not exact for a very concave loop, but every sketch profile this app can
- * actually produce (walked entirely from lines/arcs sharing endpoints) is well-behaved
- * enough that this reads correctly in practice. */
+/** A representative point for containment testing — a circle's own centre, or the centroid
+ * of a loop's outline. Not exact for a very concave loop, but the sketch profiles this app
+ * produces are well-behaved enough that this reads correctly in practice. */
 function representativePoint(region: Loop | CircleLoop): { x: number; y: number } {
   if ("radius" in region) return region.centre;
-  const sum = region.points.reduce((total, point) => ({ x: total.x + point.x, y: total.y + point.y }), {
+  const sum = region.outline.reduce((total, point) => ({ x: total.x + point.x, y: total.y + point.y }), {
     x: 0,
     y: 0,
   });
-  return { x: sum.x / region.points.length, y: sum.y / region.points.length };
+  return { x: sum.x / region.outline.length, y: sum.y / region.outline.length };
 }
 
-/** Ray-casting point-in-polygon test against a loop's own vertices — an arc's own bulge is
- * ignored here (unlike `loopSignedArea`'s exact treatment), a deliberate approximation: this
- * only ever decides *which* region a hole belongs to, not a solid's real geometry, so the
- * kernel's own exact boolean cut is what actually has to be right, not this test. */
+/** Ray-casting point-in-polygon test against a loop's outline. It only decides *which*
+ * region a hole belongs to; the kernel's own exact boolean cut makes the geometry. */
 function pointInLoop(point: { x: number; y: number }, loop: Loop): boolean {
   let inside = false;
-  for (let i = 0, j = loop.points.length - 1; i < loop.points.length; j = i, i += 1) {
-    const a = loop.points[i];
-    const b = loop.points[j];
+  for (let i = 0, j = loop.outline.length - 1; i < loop.outline.length; j = i, i += 1) {
+    const a = loop.outline[i];
+    const b = loop.outline[j];
     const crosses = a.y > point.y !== b.y > point.y;
     if (!crosses) continue;
     const xAtY = ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x;
@@ -284,24 +325,4 @@ export function profileRegionGroups(sketch: Sketch, entityFilter?: ReadonlySet<s
   });
 
   return groups;
-}
-
-/**
- * Splits a sketch's closed regions into one outer profile and any inner ones.
- *
- * The largest region becomes the body and the rest become holes — correct for a sketch with
- * one outer contour and holes in it, but not for one with several *disjoint* contours; see
- * `profileRegionGroups`'s own doc comment for that case, which every caller here should
- * prefer for a single-sketch profile. Kept only for Sweep and Loft, which do not yet build
- * more than one body per sketch either way.
- */
-export function profileRegions(sketch: Sketch, entityFilter?: ReadonlySet<string>): ProfileRegions | null {
-  const all: (Loop | CircleLoop)[] = [...extractLoops(sketch), ...extractCircles(sketch)];
-  const regions = entityFilter
-    ? all.filter((region) => regionEntityIds(region).some((id) => entityFilter.has(id)))
-    : all;
-  if (regions.length === 0) return null;
-
-  const sorted = [...regions].sort((a, b) => areaOf(b) - areaOf(a));
-  return { outer: sorted[0], inner: sorted.slice(1) };
 }

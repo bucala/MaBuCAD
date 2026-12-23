@@ -122,7 +122,7 @@ export const FEATURE_CATALOG: Record<FeatureKind, FeatureDefinition> = {
     namePrefix: "Draft",
     icon: Percent,
     description: "Applies a draft angle to the face(s) facing the chosen direction",
-    defaultParameters: { angle: 3, axis: "z" },
+    defaultParameters: { angle: 3, axis: "x" },
   },
   rib: {
     namePrefix: "Rib",
@@ -141,7 +141,7 @@ export const FEATURE_CATALOG: Record<FeatureKind, FeatureDefinition> = {
     namePrefix: "CirPattern",
     icon: Rotate3d,
     description: "Repeats features about an axis",
-    defaultParameters: { count: 6, angle: 360, axis: "z" },
+    defaultParameters: { count: 6, angle: 360, axis: "z", patternCentre: [0, 0, 0] },
   },
   mirror: {
     namePrefix: "Mirror",

@@ -18,7 +18,7 @@ import { selectIsSketchMode, useSketchStore } from "@/state/sketchStore";
 import { useViewportStore } from "@/state/viewportStore";
 
 import { useClickGuard } from "../controls/useClickGuard";
-import { nearestEdgeGroupId } from "./edgePicking";
+import { nearestEdgeGroupId, snapToNearestEdge } from "./edgePicking";
 import { HoleThreadOverlay } from "./HoleThreadOverlay";
 
 /** Highlight colour for the "face"/"edge" selection filters — the same cyan for both, since
@@ -263,14 +263,14 @@ export function SolidModel() {
    *
    * `event.point` comes out in world space, which is also the space the replicad `Solid`
    * itself lives in (every feature is built through its own sketch plane's real placement —
-   * see `kernel/rebuild.ts`'s `replicadPlaneFor`), so the click point is stored as-is and
+   * see `kernel/rebuild.ts`'s `replicadPlaneFor`), so the click point (snapped onto the edge) is stored and
    * `EdgeFinder.withinDistance` resolves it against the same coordinates on every rebuild.
    */
   const handleEdgeClick = (event: ThreeEvent<MouseEvent>) => {
     if (!pickingFeature || !mesh || !isPick(event)) return;
     event.stopPropagation();
 
-    const point: [number, number, number] = [event.point.x, event.point.y, event.point.z];
+    const point = snapToNearestEdge(mesh, [event.point.x, event.point.y, event.point.z]);
 
     const existing = pickingFeature.parameters.edgePoints ?? [];
     const clickedGroupId = nearestEdgeGroupId(mesh, point);

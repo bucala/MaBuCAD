@@ -1,6 +1,18 @@
 import type { MeshData } from "@/kernel/rebuild";
 
 /**
+ * The point of the drawn edges closest to a raycaster hit. A hit on a line is only within the
+ * raycaster's pick radius of it, which when zoomed out is several millimetres — further than
+ * the kernel accepts when it looks the edge up again on the next rebuild.
+ */
+export function snapToNearestEdge(
+  mesh: Pick<MeshData, "edges" | "edgeGroups">,
+  point: readonly [number, number, number],
+): [number, number, number] {
+  return nearestOnEdges(mesh, point)?.point ?? [point[0], point[1], point[2]];
+}
+
+/**
  * Nearest `EdgeGroup.id` to a point in the mesh's own un-rotated local space — shared by
  * the Fillet/Chamfer picked-edge highlight (`SolidModel.tsx`'s
  * `pickedEdgeHighlightGeometry`), edge picking itself (`handleEdgeClick`) and Inspect >
@@ -20,7 +32,14 @@ export function nearestEdgeGroupId(
   mesh: Pick<MeshData, "edges" | "edgeGroups">,
   point: readonly [number, number, number],
 ): number | null {
-  let bestId: number | null = null;
+  return nearestOnEdges(mesh, point)?.id ?? null;
+}
+
+function nearestOnEdges(
+  mesh: Pick<MeshData, "edges" | "edgeGroups">,
+  point: readonly [number, number, number],
+): { id: number; point: [number, number, number] } | null {
+  let best: { id: number; point: [number, number, number] } | null = null;
   let bestDistanceSq = Infinity;
   for (const group of mesh.edgeGroups) {
     const startFloat = group.start * 3;
@@ -51,7 +70,7 @@ export function nearestEdgeGroupId(
       const distanceSq = dx * dx + dy * dy + dz * dz;
       if (distanceSq < bestDistanceSq) {
         bestDistanceSq = distanceSq;
-        bestId = group.id;
+        best = { id: group.id, point: [ax + t * ux, ay + t * uy, az + t * uz] };
       }
     }
     // A group holding a single vertex has no segment to measure; the vertex is still
@@ -64,9 +83,12 @@ export function nearestEdgeGroupId(
       const distanceSq = dx * dx + dy * dy + dz * dz;
       if (distanceSq < bestDistanceSq) {
         bestDistanceSq = distanceSq;
-        bestId = group.id;
+        best = {
+          id: group.id,
+          point: [mesh.edges[startFloat], mesh.edges[startFloat + 1], mesh.edges[startFloat + 2]],
+        };
       }
     }
   }
-  return bestId;
+  return best;
 }

@@ -7,6 +7,50 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Features build the geometry they claim to (v0.36.0)
+
+An audit measured what each feature really builds. Several rebuilt "without errors" while
+producing the wrong solid. **Some existing documents will rebuild differently**, or now show
+an error on a feature that was wrong before; see "Opening older documents" below.
+
+### Fixed
+- **Fillet / Chamfer:** when a picked edge disappeared after an edit, every edge of the body
+  was rounded instead. The feature now reports the lost edge and leaves the body alone.
+  Picks made while zoomed out are stored on the edge itself.
+- **Circular Pattern** turned about the seed's own middle, so a single hole never became a
+  bolt circle. It now turns about an editable **Centre** (the origin by default).
+- **Through All** reached only 50× the feature's depth. It now runs through the whole body,
+  whatever the depth. A Through All boss stops at the body's extents.
+- **Up To Surface** was an ordinary blind extrude. It now ends on a flat face you select
+  (parallel or tilted): set the selection filter to **Face**, click the face, then **Use
+  Selected Face**.
+- **Sweep** and **Loft** filled in the profile's holes, so a tube came out as a rod.
+- **Sweep** turned and moved the profile. It is now swept from where it was drawn, and the
+  path may run in either direction from the profile's plane.
+- **Extrude / Revolve** ignored profiles closed by a spline. They use the same curve the
+  sketch shows.
+- **Patterns** can be patterned and mirrored. Patterning a Fillet, Chamfer, Shell or Draft
+  copied the whole body; it is now refused with an explanation.
+- **Shell** opened the opposite side as well as the chosen one.
+- **Draft** always failed with its default direction. The default is now X, and Z explains
+  why it can't be drafted.
+- A reversed blind extrude cut its profile's holes only halfway through.
+
+### Opening older documents
+- **Up To Surface** features need a face selected.
+- A **Circular Pattern** saved without a centre keeps its old behaviour, and shows an error
+  if its copies land on the original.
+- A **Sweep** whose path does not start or end on the profile's plane shows an error. A path
+  on the profile's own plane still works as before.
+- A **Loft** whose profiles have different numbers of holes, or several outer contours, shows
+  an error.
+
+### Internal
+- `rebuildGeometry.spec.ts` measures volume and extents for the features above plus Shell,
+  Draft, Rib and Revolve on the real kernel; `e2e/feature-targets.spec.ts` covers the new
+  controls.
+- `sketch/splineCurve.ts` converts the viewport's Catmull-Rom splines to exact Béziers.
+
 ## 2026-11-22 — Sketching on reference planes and model faces (v0.35.0)
 
 Sketches are no longer limited to the three origin planes.

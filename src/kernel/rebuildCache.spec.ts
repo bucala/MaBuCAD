@@ -90,7 +90,7 @@ function deepHistory(): { features: Feature[]; sketches: Record<string, Sketch> 
   }
 
   features.push(feature("pat1", "linear-pattern", ["f0"], { axis: "x", count: 3, distance: 25 }));
-  features.push(feature("pat2", "linear-pattern", ["d1"], { axis: "y", count: 2, distance: 27 }));
+  features.push(feature("pat2", "linear-pattern", ["pat1"], { axis: "y", count: 2, distance: 27 }));
   features.push(feature("pat3", "mirror", ["f0"], { axis: "y" }));
 
   return { features, sketches };

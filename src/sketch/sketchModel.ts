@@ -1090,25 +1090,28 @@ export function filletCorner(sketch: Sketch, lineIdA: string, lineIdB: string, r
  * Reported in the sketch panel because a profile must close before it can be extruded.
  */
 export function hasClosedProfile(sketch: Sketch): boolean {
-  // Lines and arcs both have a start/end and can form a loop's boundary; a circle is
-  // already closed on its own and never needs another edge to complete it.
-  const edges = sketch.entities.filter(
-    (entity): entity is Extract<SketchEntity, { kind: "line" | "arc" }> =>
-      (entity.kind === "line" || entity.kind === "arc") && !entity.construction,
-  );
+  // Lines, arcs and splines can all form a loop's boundary; a circle — or a spline whose
+  // last point is its first — is already closed and needs no other edge.
+  const ends: [string, string][] = [];
+  for (const entity of sketch.entities) {
+    if (entity.construction) continue;
+    if (entity.kind === "line" || entity.kind === "arc") ends.push([entity.start, entity.end]);
+    if (entity.kind === "spline" && entity.points.length >= 2) {
+      const first = entity.points[0]!;
+      const last = entity.points[entity.points.length - 1]!;
+      if (first === last) return true;
+      ends.push([first, last]);
+    }
+  }
   // A lines-only loop needs at least 3 (two straight segments can't enclose an area), but
-  // an arc can close a loop on its own with just one more edge — a single line, or even a
-  // second arc — so the floor here is 2, not 3, once arcs are in the mix.
-  if (edges.length < 2) {
+  // a curve can close a loop with just one more edge, so the floor here is 2.
+  if (ends.length < 2) {
     return sketch.entities.some((entity) => entity.kind === "circle" && !entity.construction);
   }
 
   // Every endpoint of a closed loop is shared by at least two edges.
   const degree = new Map<string, number>();
-  for (const edge of edges) {
-    degree.set(edge.start, (degree.get(edge.start) ?? 0) + 1);
-    degree.set(edge.end, (degree.get(edge.end) ?? 0) + 1);
-  }
+  for (const pointId of ends.flat()) degree.set(pointId, (degree.get(pointId) ?? 0) + 1);
 
   const endpoints = [...degree.values()];
   return endpoints.length > 0 && endpoints.every((count) => count >= 2);

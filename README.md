@@ -532,9 +532,9 @@ eslint.config.js              ESLint flat config: hook discipline + unused code,
 | Sketch tools | Trim (lines, circles, splines, drag-to-window multi-select), Fillet, Offset, Mirror, Linear/Circular Pattern, Convert to Construction | ✅ |
 | Reference geometry | Plane, Axis, Point, Coordinate System, with a 3D presence. Reference planes are sketchable: offset (and chainable) from any plane, flippable, or made flush with a picked flat face | ✅ |
 | Hole Wizard | Simple/Clearance/Tapped/Taper Tapped, real ISO clearance and tap-drill data, Counterbore/Spotface/Countersink seats, conical drill point, Inventor-style cosmetic thread texture on tapped holes (a real diagonal-line wrap at the hole's actual pitch/diameter/winding, not a plain indicator) | ✅ |
-| Dress-up | Fillet, Chamfer, Shell, Draft, Rib — Fillet/Chamfer start pass-through and arm edge-pick mode immediately, applying to every edge only if none are ever picked | ✅ |
-| Advanced solids | Sweep/Cut-Sweep (straight and spline paths), Loft (between profiles on parallel offset planes, at their real positions) | ✅ |
-| Pattern/Mirror (feature-level) | Linear Pattern, Circular Pattern, Mirror | ✅ |
+| Dress-up | Fillet, Chamfer, Shell, Draft, Rib — Fillet/Chamfer start pass-through and arm edge-pick mode immediately, applying to every edge only if none are ever picked; a picked edge that no longer exists is reported on the feature. Shell and Draft still choose faces by world axis | 🟡 |
+| Advanced solids | Sweep/Cut-Sweep (straight and spline paths, profile swept from where it was drawn), Loft (between profiles on parallel offset planes, at their real positions); both keep the profile's holes. No guide curves yet | 🟡 |
+| Pattern/Mirror (feature-level) | Linear Pattern, Circular Pattern (about an editable centre), Mirror, and patterns of patterns. World axes only; Mirror planes pass through the origin | 🟡 |
 | Theming | Light/Gray/Dark skins, 5 live accent colours, Model/Edge colour overrides | ✅ |
 | 3D Navigation | Zoom-to-cursor, ViewCube toggle + navigation arrows (full-cycle rotation, correct left/right direction), origin indicator + axis labels | ✅ |
 | Selection filter | Body/Face/Edge priority — left-click cycles, right-click opens a direct-pick dropdown | ✅ |

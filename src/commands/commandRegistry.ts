@@ -304,6 +304,13 @@ const MODELLING_KINDS: ReadonlySet<Feature["kind"]> = new Set([
   "revolve",
   "cut-revolve",
   "hole",
+  "sweep",
+  "cut-sweep",
+  "loft",
+  "rib",
+  "linear-pattern",
+  "circular-pattern",
+  "mirror",
   "imported",
 ]);
 
@@ -319,6 +326,16 @@ function addPatternFeature(kind: "linear-pattern" | "circular-pattern" | "mirror
   const selectedSource = documentState.selectedFeatureIds.find((id) =>
     features.some((feature) => feature.id === id && MODELLING_KINDS.has(feature.kind)),
   );
+
+  const selectedDressUp = documentState.selectedFeatureIds.some((id) =>
+    features.some((feature) => feature.id === id && Object.values(FEATURE_COMMANDS).includes(feature.kind)),
+  );
+  if (!selectedSource && selectedDressUp) {
+    useGeometryStore
+      .getState()
+      .showToast("Fillet, Chamfer, Shell and Draft can't be repeated on their own — select the feature they apply to", 5000);
+    return;
+  }
 
   const lastModelling = [...features.slice(0, rollbackIndex)]
     .reverse()

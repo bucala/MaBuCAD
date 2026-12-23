@@ -163,6 +163,16 @@ function validateDocument(value: unknown): string | null {
     ) {
       return `feature "${feature.id}" has non-object parameters`;
     }
+    const parameters = feature.parameters as Record<string, unknown> | undefined;
+    if (parameters?.patternCentre !== undefined && !isFiniteTuple(parameters.patternCentre, 3)) {
+      return `feature "${feature.id}" has an invalid pattern centre`;
+    }
+    if (parameters?.upToFace !== undefined) {
+      const target = parameters.upToFace as Record<string, unknown> | null;
+      if (!isFiniteTuple(target?.point, 3) || !isFiniteTuple(target?.normal, 3)) {
+        return `feature "${feature.id}" has an invalid end face`;
+      }
+    }
     const brep = (feature.parameters as Record<string, unknown> | undefined)?.importedBrep;
     if (brep !== undefined && (feature.kind !== "imported" || typeof brep !== "string" || !brep.trim())) {
       return `feature "${feature.id}" has invalid imported geometry`;

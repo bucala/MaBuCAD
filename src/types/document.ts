@@ -152,7 +152,7 @@ export interface FeatureParameters {
    * was picked in the *new* solid. This can occasionally latch onto the wrong edge if the
    * body changes enough between rebuilds, the honest cost of not having real persistent
    * naming, but works well for the common case of a shape that only grows/shrinks a little
-   * between edits. Empty or absent means "every edge", matching this app's original,
+   * between edits. A point with no edge near it any more is a rebuild error. Empty or absent means "every edge", matching this app's original,
    * unselective Fillet/Chamfer behaviour.
    */
   edgePoints?: [number, number, number][];
@@ -173,12 +173,25 @@ export interface FeatureParameters {
   /**
    * Restricts an Extrude/Cut-Extrude/Revolve/Cut-Revolve's profile to just the closed
    * regions of its sketch that own at least one of these entity ids, instead of every
-   * closed region the sketch has (`kernel/profile.ts`'s `profileRegions`'s default). Empty
+   * closed region the sketch has (`kernel/profile.ts`'s `profileRegionGroups`'s default). Empty
    * or absent means "the whole sketch", this app's original single-profile behaviour —
    * set from `PropertyManager.tsx`'s "Profile Regions" picker once a sketch has more than
    * one closed contour to choose from.
    */
   profileEntityIds?: string[];
+  /**
+   * `endCondition: "up-to-surface"` only: the flat face the feature ends on, as a point on
+   * it and its normal (world space). Re-resolved on every rebuild against the body as it is
+   * just before this feature, the same proximity approach as `edgePoints`; a face that is no
+   * longer there is a rebuild error, never a guess.
+   */
+  upToFace?: { point: [number, number, number]; normal: [number, number, number] };
+  /**
+   * `circular-pattern` only: a point (world space) the pattern's axis passes through.
+   * Absent only on documents saved before this field existed, which turn about the seed's
+   * own bounding-box centre.
+   */
+  patternCentre?: [number, number, number];
   /** `reference-plane` only: faces the opposite way from its base plane (normal reversed,
    * sketch "up" kept). Set when a plane is made flush with a face whose outward normal
    * points against the matching default plane's normal. */

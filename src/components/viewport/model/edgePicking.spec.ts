@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { EdgeGroup } from "@/kernel/rebuild";
 
-import { nearestEdgeGroupId } from "./edgePicking";
+import { nearestEdgeGroupId, snapToNearestEdge } from "./edgePicking";
 
 /**
  * Unit tests for the point-to-segment edge resolver behind Fillet/Chamfer picking,
@@ -145,5 +145,16 @@ describe("nearestEdgeGroupId", () => {
 
     const single = meshWith([0, 0, 0, 10, 0, 0], [{ start: 0, count: 2, id: 3 }]);
     expect(nearestEdgeGroupId(single, [7, 9, 9])).toBe(3); // nearest group, however far
+  });
+});
+
+describe("snapToNearestEdge", () => {
+  it("moves a loose hit onto the edge it belongs to", () => {
+    const mesh = meshWith(pairedEdge([[0, 0, 0], [100, 0, 0]]), [{ start: 0, count: 2, id: 0 }]);
+    expect(snapToNearestEdge(mesh, [40, 3, -2])).toEqual([40, 0, 0]);
+  });
+
+  it("returns the hit unchanged when there are no edges", () => {
+    expect(snapToNearestEdge(meshWith([], []), [1, 2, 3])).toEqual([1, 2, 3]);
   });
 });

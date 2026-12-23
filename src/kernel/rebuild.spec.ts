@@ -72,10 +72,14 @@ describe("nearestEdgeTo / pickedEdgeFilter: one click resolves to one edge", () 
     expect(pickedEdgeFilter(solid, [])).toBeUndefined();
   });
 
-  it("drops a stale pick that no longer resolves to any edge on the rebuilt solid", () => {
+  it("refuses a stale pick instead of falling back to every edge", () => {
     const solid = box10();
     const farAway: [number, number, number] = [1000, 1000, 1000];
     expect(nearestEdgeTo(solid, farAway)).toBeNull();
-    expect(pickedEdgeFilter(solid, [farAway])).toBeUndefined();
+    expect(() => pickedEdgeFilter(solid, [farAway])).toThrow(/1 of 1 selected edges no longer exist/);
+
+    // Also when other picks still resolve: a partly applied fillet is just as wrong.
+    const good = solid.edges[0]!.pointAt(0.5).toTuple();
+    expect(() => pickedEdgeFilter(solid, [good, farAway])).toThrow(/1 of 2/);
   });
 });

@@ -46,7 +46,9 @@ import { extractCircles, extractLoops, regionEntityIds, type CircleLoop, type Lo
 import { featureDisplayName } from "@/i18n/featureNames";
 import { fillTemplate, useTranslation } from "@/i18n/useTranslation";
 import { FEATURE_CATALOG } from "@/state/featureCatalog";
+import { useGeometryStore } from "@/state/geometryStore";
 import { useDocumentStore } from "@/state/documentStore";
+import { pointOnPlanarFace } from "@/sketch/facePlane";
 import { useSketchStore } from "@/state/sketchStore";
 import { useViewportStore } from "@/state/viewportStore";
 import type { EndCondition, FeatureKind, FeatureParameters } from "@/types/document";
@@ -59,7 +61,7 @@ import styles from "./PropertyManager.module.css";
  * parent like Fillet's solid, are out of scope. */
 const SINGLE_SKETCH_KINDS: FeatureKind[] = ["extrude", "cut-extrude", "revolve", "cut-revolve", "rib"];
 
-/** Feature kinds `kernel/profile.ts`'s `profileRegions` actually builds from — Rib takes
+/** Feature kinds `kernel/profile.ts`'s `profileRegionGroups` actually builds from — Rib takes
  * its sketch's first line directly (see `rebuild.ts`'s own note), so it has no notion of
  * "regions" to narrow down and is excluded from the "Profile Regions" picker below even
  * though it shares the single-sketch picker above. */
@@ -121,6 +123,8 @@ const PARAMETER_FIELDS: {
   { key: "count", label: "Instances", step: 1 },
 ];
 
+const PATTERN_AXES = ["x", "y", "z"] as const;
+
 /**
  * Context-sensitive property panel.
  *
@@ -140,6 +144,7 @@ export function PropertyManager() {
   const sketches = useSketchStore((state) => state.sketches);
   const edgePickModeFeatureId = useViewportStore((state) => state.edgePickModeFeatureId);
   const setEdgePickMode = useViewportStore((state) => state.setEdgePickMode);
+  const selectedFaceId = useViewportStore((state) => state.selectedFaceId);
 
   const feature = document.features.find((candidate) =>
     selectedFeatureIds.includes(candidate.id),
@@ -196,7 +201,7 @@ export function PropertyManager() {
   }, []);
 
   // Every closed region of the profile sketch, loops and circles alike, in the same order
-  // `profileRegions` itself would rank them (largest first) — purely for display; the
+  // `profileRegionGroups` itself would rank them (largest first) — purely for display; the
   // filter this picker writes doesn't depend on the order.
   const profileSketch = feature && feature.parents[0] ? sketches[feature.parents[0]] : undefined;
   // Memoized: extraction is a graph traversal over every entity of the sketch, and this
@@ -274,6 +279,17 @@ export function PropertyManager() {
   const fields = PARAMETER_FIELDS.filter(
     (field) => feature.parameters[field.key] !== undefined && !(isHole && field.key === "radius"),
   );
+
+  const applySelectedFace = () => {
+    const mesh = useGeometryStore.getState().mesh;
+    const target = mesh && selectedFaceId !== null ? pointOnPlanarFace(mesh, selectedFaceId) : null;
+    if (!target) {
+      useGeometryStore.getState().showToast("That face isn't planar — pick a flat face", 4000);
+      return;
+    }
+    updateParameters(feature.id, { upToFace: target });
+    useViewportStore.getState().setSelectedFaceId(null);
+  };
 
   const applyClearanceHole = (standardId: ClearanceStandardId, size: string, fit: ClearanceFit) => {
     const diameter = resolveClearanceDiameter(standardId, size, fit);
@@ -866,6 +882,28 @@ export function PropertyManager() {
               ))}
             </div>
 
+            {feature.parameters.endCondition === "up-to-surface" && (
+              <>
+                <p className={styles.sectionHint}>
+                  {feature.parameters.upToFace
+                    ? t("propertyManager.upToFaceSet", "Ends on the selected face.")
+                    : t(
+                        "propertyManager.upToFaceHint",
+                        "Switch the selection filter to Face, click a flat face of the body, then use it here.",
+                      )}
+                </p>
+                <button
+                  type="button"
+                  className={styles.actionButton}
+                  disabled={selectedFaceId === null}
+                  onClick={applySelectedFace}
+                >
+                  <Layers size={14} strokeWidth={1.75} />
+                  {t("propertyManager.useSelectedFace", "Use Selected Face")}
+                </button>
+              </>
+            )}
+
             {isHole && feature.parameters.endCondition === "blind" && (
               <>
                 <span className={styles.fieldLabel}>{t("propertyManager.drillPoint", "Drill Point")}</span>
@@ -976,6 +1014,28 @@ export function PropertyManager() {
               <option value="z">Z</option>
             </select>
           </label>
+        )}
+        {feature.kind === "circular-pattern" && (
+          <>
+            {PATTERN_AXES.filter((axis) => axis !== (feature.parameters.axis ?? "z")).map((axis) => (
+              <label key={axis} className={styles.field}>
+                <span className={styles.fieldLabel}>
+                  {fillTemplate(t("propertyManager.patternCentre", "Centre {{axis}} (mm)"), { axis: axis.toUpperCase() })}
+                </span>
+                <input
+                  className={styles.input}
+                  type="number"
+                  step={1}
+                  value={String(feature.parameters.patternCentre?.[PATTERN_AXES.indexOf(axis)] ?? "")}
+                  onChange={(event) => {
+                    const centre: [number, number, number] = [...(feature.parameters.patternCentre ?? [0, 0, 0])];
+                    centre[PATTERN_AXES.indexOf(axis)] = Number(event.target.value);
+                    updateParameters(feature.id, { patternCentre: centre });
+                  }}
+                />
+              </label>
+            ))}
+          </>
         )}
         {(feature.kind === "shell" || feature.kind === "draft") && (
           <p className={styles.sectionHint}>

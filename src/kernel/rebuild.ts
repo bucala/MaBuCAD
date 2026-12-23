@@ -1,5 +1,19 @@
-import { deserializeShape, draw, drawCircle, drawPointsInterpolation, EdgeFinder, FaceFinder, genericSweep, Plane, Vector } from "replicad";
-import type { AnyShape, Edge } from "replicad";
+import {
+  deserializeShape,
+  draw,
+  drawCircle,
+  drawPointsInterpolation,
+  drawRectangle,
+  EdgeFinder,
+  FaceFinder,
+  genericSweep,
+  makeVertex,
+  measureDistanceBetween,
+  measureVolume,
+  Plane,
+  Vector,
+} from "replicad";
+import type { AnyShape, Drawing, Edge } from "replicad";
 import { Vector3 } from "three";
 
 import { planeFrame, sketchToWorld, type PlaneFeature } from "@/sketch/planeBasis";
@@ -9,7 +23,7 @@ import type { EndCondition, Feature } from "@/types/document";
 
 import { getImportedShape } from "./importedShapes";
 import { initKernel } from "./occ";
-import { profileRegionGroups, profileRegions, type CircleLoop, type Loop } from "./profile";
+import { profileRegionGroups, type CircleLoop, type Loop, type ProfileRegions } from "./profile";
 import {
   MAX_CHECKPOINTS,
   longestReusablePrefix,
@@ -134,7 +148,7 @@ export function __rebuildCacheDiagnosticsForTesting(): { entries: number; replay
 }
 
 /** Builds a replicad drawing for one closed region of a sketch. */
-function drawRegion(region: Loop | CircleLoop) {
+function drawRegion(region: Loop | CircleLoop): Drawing {
   if ("radius" in region) {
     return drawCircle(region.radius).translate(region.centre.x, region.centre.y);
   }
@@ -144,6 +158,12 @@ function drawRegion(region: Loop | CircleLoop) {
   // the pen is already there — `close()` only asserts that rather than adding anything.
   let pen = draw().movePointerTo([region.points[0].x, region.points[0].y]);
   for (const segment of region.segments) {
+    if (segment.kind === "spline") {
+      for (const { c1, c2, to } of segment.spans) {
+        pen = pen.cubicBezierCurveTo([to.x, to.y], [c1.x, c1.y], [c2.x, c2.y]);
+      }
+      continue;
+    }
     pen =
       segment.kind === "arc"
         ? pen.threePointsArcTo([segment.to.x, segment.to.y], [segment.mid.x, segment.mid.y])
@@ -153,7 +173,9 @@ function drawRegion(region: Loop | CircleLoop) {
 }
 
 /**
- * Extrusion distances for an end condition.
+ * Extrusion distances for an end condition, from the feature's own numbers alone. The
+ * conditions that depend on the body ("through-all", "up-to-surface") are resolved by
+ * `resolveExtent`; what they get here is only a stand-in.
  *
  * Everything is built on the sketch plane's local XY and extruded along local +Z, then the
  * whole mesh is rotated into place with the same quaternion the sketch is drawn with. That
@@ -173,8 +195,7 @@ export function extrusionRange(
       // Half the depth each side of the sketch plane.
       return { distance: magnitude, offset: -magnitude / 2 };
     case "through-all":
-      // Without other bodies to terminate on, "through all" is a deliberately large blind
-      // extrude in both directions.
+      // Only used when there is no body to go through yet.
       return { distance: magnitude * 100, offset: (-magnitude * 100) / 2 };
     case "blind":
     case "up-to-surface":
@@ -183,13 +204,155 @@ export function extrusionRange(
   }
 }
 
+/** Where an extruded tool runs: a stretch along the sketch normal, or up to a flat face. */
+type Extent =
+  | { kind: "span"; from: number; to: number }
+  | { kind: "face"; point: Vector3; normal: Vector3; reach: number };
+
+/** The eight corners of a solid's bounding box, world space. */
+function boundsCorners(solid: Solid): Vector3[] {
+  const [min, max] = solid.boundingBox.bounds;
+  return [0, 1, 2, 3, 4, 5, 6, 7].map(
+    (i) => new Vector3((i & 1 ? max : min)[0], (i & 2 ? max : min)[1], (i & 4 ? max : min)[2]),
+  );
+}
+
+const toVector3 = (vector: Vector): Vector3 => new Vector3(vector.x, vector.y, vector.z);
+
+/**
+ * The extent of a sketch-based tool given the body it is about to act on.
+ *
+ * "Through all" runs from one side of the body to the other along the sketch normal, both
+ * ways from the sketch plane — measured from the body, never from the feature's `depth`. A
+ * cut overshoots slightly so it leaves no skin; a boss stops at the body's extents.
+ */
+function resolveExtent(
+  feature: Feature,
+  plane: Plane,
+  body: Solid | null,
+  operation: BooleanOperation,
+  defaultEnd: EndCondition = "blind",
+): Extent {
+  const endCondition = feature.parameters.endCondition ?? defaultEnd;
+
+  if (endCondition === "up-to-surface") {
+    const target = feature.parameters.upToFace;
+    if (!target) throw new Error("Select a flat face to end on (Up To Surface)");
+    const face = body && findPickedFace(body, target);
+    if (!face) throw new Error("The face this feature ends on no longer exists — select it again");
+    const origin = toVector3(plane.origin);
+    const reach = Math.max(...boundsCorners(body).map((corner) => corner.distanceTo(origin)));
+    return { kind: "face", point: new Vector3(...target.point), normal: face.normal, reach };
+  }
+
+  if (endCondition === "through-all" && body) {
+    const origin = toVector3(plane.origin);
+    const normal = toVector3(plane.zDir);
+    const heights = boundsCorners(body).map((corner) => corner.sub(origin).dot(normal));
+    const from = Math.min(0, ...heights);
+    const to = Math.max(0, ...heights);
+    const margin = operation === "join" ? 0 : Math.max(1, (to - from) * 0.01);
+    return { kind: "span", from: from - margin, to: to + margin };
+  }
+
+  const { distance, offset } = extrusionRange(
+    endCondition,
+    feature.parameters.depth ?? 10,
+    feature.parameters.reversed ?? false,
+  );
+  return { kind: "span", from: Math.min(offset, offset + distance), to: Math.max(offset, offset + distance) };
+}
+
+/** The flat face of `body` that carries a picked point and still faces the same way. */
+function findPickedFace(
+  body: Solid,
+  target: { point: [number, number, number]; normal: [number, number, number] },
+): { normal: Vector3 } | null {
+  const wanted = new Vector3(...target.normal).normalize();
+  const vertex = makeVertex(target.point);
+  for (const face of body.faces) {
+    if (face.geomType !== "PLANE") continue;
+    const normal = toVector3(face.normalAt()).normalize();
+    if (normal.dot(wanted) < 1 - 1e-6) continue;
+    if (measureDistanceBetween(vertex as never, face as never) <= FACE_PICK_TOLERANCE) return { normal };
+  }
+  return null;
+}
+
+/** How far (mm) a picked face may sit from the stored point and still be the same face —
+ * only tessellation noise, so a feature never quietly ends on a face that has moved. */
+const FACE_PICK_TOLERANCE = 1e-3;
+
+/** Extrudes a profile (minus its holes) over `extent`. */
+function extrudeProfile(outer: Drawing, inner: Drawing[], plane: Plane, extent: Extent): Solid {
+  if (extent.kind === "face") return extrudeUpToFace(outer, inner, plane, extent);
+  return extrudeSpan(outer, inner, plane, extent.from, extent.to);
+}
+
+function extrudeSpan(outer: Drawing, inner: Drawing[], plane: Plane, from: number, to: number): Solid {
+  const prism = (drawing: Drawing, start: number, end: number) =>
+    drawing.sketchOnPlane(offsetPlane(plane, start)).extrude(end - start) as Solid;
+
+  let solid = prism(outer, from, to);
+  // Inner regions become through holes, cut a little past both ends.
+  const margin = Math.max(1, (to - from) * 0.01);
+  for (const hole of inner) solid = asBoolean(solid).cut(prism(hole, from - margin, to + margin));
+  return solid;
+}
+
+/**
+ * Extrudes from the sketch plane to a flat face's plane, on whichever side of the sketch it
+ * lies. A parallel face is just a distance; for a tilted one the prism is run past the face
+ * and everything beyond its plane is trimmed off.
+ */
+function extrudeUpToFace(
+  outer: Drawing,
+  inner: Drawing[],
+  plane: Plane,
+  { point, normal, reach }: Extract<Extent, { kind: "face" }>,
+): Solid {
+  const slope = toVector3(plane.zDir).dot(normal);
+  if (Math.abs(slope) < 1e-6) throw new Error("The selected face is parallel to the extrude direction");
+
+  // Height of the target plane above each corner of the profile's bounding rectangle.
+  const [[minX, minY], [maxX, maxY]] = outer.boundingBox.bounds;
+  const heights = [
+    [minX, minY],
+    [maxX, minY],
+    [maxX, maxY],
+    [minX, maxY],
+  ].map(([x, y]) => point.clone().sub(new Vector3(...planePointToWorld(plane, x!, y!))).dot(normal) / slope);
+  const lowest = Math.min(...heights);
+  const highest = Math.max(...heights);
+  if (lowest < 1e-6 && highest > -1e-6) {
+    throw new Error("The selected face must lie entirely on one side of the sketch profile");
+  }
+
+  const forward = lowest > 0;
+  if (highest - lowest < 1e-6) {
+    const height = heights[0]!;
+    return extrudeSpan(outer, inner, plane, Math.min(0, height), Math.max(0, height));
+  }
+
+  const past = forward ? highest + 1 : lowest - 1;
+  const prism = extrudeSpan(outer, inner, plane, Math.min(0, past), Math.max(0, past));
+  // A block on the target plane covering everything on its far side from the sketch.
+  const away = normal.clone().multiplyScalar(Math.sign(slope) * (forward ? 1 : -1));
+  const across = perpendicularTo(away);
+  const size = 4 * (reach + Math.abs(past) + Math.hypot(maxX - minX, maxY - minY) + Math.hypot(minX, minY));
+  const beyond = drawRectangle(size, size)
+    .sketchOnPlane(new Plane([point.x, point.y, point.z], [across.x, across.y, across.z], [away.x, away.y, away.z]))
+    .extrude(size) as Solid;
+  return asBoolean(prism).cut(beyond);
+}
+
 interface RevolveAxis {
   origin: [number, number, number];
   direction: [number, number, number];
 }
 
-/** `profileRegions`'s optional entity filter, from `Feature.parameters.profileEntityIds` —
- * `undefined` (not an empty `Set`) when unset so `profileRegions` takes the whole sketch,
+/** `profileRegionGroups`'s optional entity filter, from `Feature.parameters.profileEntityIds` —
+ * `undefined` (not an empty `Set`) when unset so it takes the whole sketch,
  * its own default, rather than a filter that matches nothing. */
 function profileEntityFilter(feature: Feature): ReadonlySet<string> | undefined {
   const ids = feature.parameters.profileEntityIds;
@@ -335,27 +498,22 @@ function buildLinearPatternSolid(source: Solid, feature: Feature): Solid | null 
 }
 
 /**
- * Pivot a Circular Pattern rotates its copies around.
+ * A point the Circular Pattern's axis passes through.
  *
- * `replicad`'s `rotate` always turns a solid about a *line* (a point plus a direction), not
- * just a direction — a circular pattern's own axis has to run through the seed feature's own
- * geometry, not through the origin, or every instance ends up displaced sideways by however
- * far the part happens to sit from world (0, 0, 0). There is no axis-picking UI yet (the
- * pattern only offers a world-aligned X/Y/Z direction), so this instead defaults the pivot
- * to the seed solid's own bounding-box centre — correct for the common case of patterning a
- * feature that is itself rotationally arranged around its own middle (a bolt circle of
- * holes, a ring of ribs), and exactly what "honour the feature's own orientation" means here
- * absent an explicit axis to honour instead.
+ * `replicad`'s `rotate` turns a solid about a *line*, so the direction alone is not enough.
+ * Documents saved before `patternCentre` existed keep turning about the seed's own
+ * bounding-box centre, which is right for a seed that is already a ring (several holes in
+ * one feature) and does nothing for a single hole — the replay reports that case.
  */
-function circularPatternPivot(source: Solid): [number, number, number] {
-  return source.boundingBox.center;
+function circularPatternPivot(source: Solid, feature: Feature): [number, number, number] {
+  return feature.parameters.patternCentre ?? source.boundingBox.center;
 }
 
 function buildCircularPatternSolid(source: Solid, feature: Feature): Solid | null {
   const direction = AXIS_VECTORS[feature.parameters.axis ?? "z"];
   const count = Math.max(1, Math.round(feature.parameters.count ?? 1));
   const step = (feature.parameters.angle ?? 360) / count;
-  const pivot = circularPatternPivot(source);
+  const pivot = circularPatternPivot(source, feature);
 
   return buildCopies(source, count, (index, copy) =>
     asTransformable(copy).rotate(step * index, pivot, direction),
@@ -426,7 +584,9 @@ export function nearestEdgeTo(solid: Solid, point: [number, number, number]): Ed
  * This is still a geometric proximity match rather than true persistent naming, which this
  * app's kernel has no way to provide — see `FeatureParameters.edgePoints`'s own note.
  * `undefined` means "every edge", replicad's own convention for a fillet/chamfer's
- * optional filter.
+ * optional filter — returned only when nothing was picked. A pick that no longer matches an
+ * edge throws: rounding fewer edges than asked for, or all of them, would be a silently
+ * different part.
  */
 export function pickedEdgeFilter(
   solid: Solid,
@@ -436,7 +596,12 @@ export function pickedEdgeFilter(
   const resolved = edgePoints
     .map((point) => nearestEdgeTo(solid, point))
     .filter((edge): edge is Edge => edge !== null);
-  if (resolved.length === 0) return undefined;
+  const lost = edgePoints.length - resolved.length;
+  if (lost > 0) {
+    throw new Error(
+      `${lost} of ${edgePoints.length} selected edges no longer exist — clear the selection and pick the edges again`,
+    );
+  }
   return (finder) => finder.inList(resolved);
 }
 
@@ -480,7 +645,7 @@ function facingDirection(axis: "x" | "y" | "z"): [number, number, number] {
  * Shell and Draft both need to choose which face(s) of the body they act on, and — like a
  * pattern's direction or a reference axis's placement — there is no face-picking UI yet to
  * do that with. Both stand in with the same trick: act on whichever face(s) point exactly
- * along a chosen world axis (`FaceFinder.atAngleWith(direction, 0)`). For a simple extruded
+ * along a chosen world axis (Draft takes the opposite side too, so both walls taper). For a simple extruded
  * block that resolves to exactly the face a real pick would most often land on anyway (the
  * top of an open box, the underside of a moulded shape); a body with several faces sharing
  * that orientation gets all of them shelled/drafted together, which is the honest limit of
@@ -492,28 +657,30 @@ function buildShelledSolid(solid: Solid, feature: Feature): Solid {
   const target = solid as unknown as {
     shell: (thickness: number, finderFcn: (f: FaceFinder) => FaceFinder) => Solid;
   };
-  return target.shell(thickness, (finder) => finder.atAngleWith(direction, 0));
+  // `atAngleWith` alone ignores the normal's sign and would open the opposite side as well.
+  return target.shell(thickness, (finder) =>
+    finder.atAngleWith(direction, 0).when(({ normal }) => !!normal && normal.dot(new Vector(direction)) > 0),
+  );
 }
 
 function buildDraftedSolid(solid: Solid, feature: Feature): Solid {
   const angle = feature.parameters.angle ?? 3;
-  const direction = facingDirection(feature.parameters.axis ?? "z");
+  const axis = feature.parameters.axis ?? "z";
+  // The pull direction is world Z, and a face square to the pull has no draft to give.
+  if (axis === "z") throw new Error("Faces pointing along Z can't be drafted (Z is the pull direction) — choose X or Y");
+  const direction = facingDirection(axis);
   const target = solid as unknown as {
     draft: (angle: number, faceFinder: (f: FaceFinder) => FaceFinder) => Solid;
   };
   return target.draft(angle, (finder) => finder.atAngleWith(direction, 0));
 }
 
-function buildFeatureSolid(sketch: Sketch, feature: Feature): Solid | null {
+function buildFeatureSolid(sketch: Sketch, feature: Feature, extentOn: (plane: Plane) => Extent): Solid | null {
   const groups = profileRegionGroups(sketch, profileEntityFilter(feature));
   if (groups.length === 0) return null;
 
-  const { distance, offset } = extrusionRange(
-    feature.parameters.endCondition ?? "blind",
-    feature.parameters.depth ?? 10,
-    feature.parameters.reversed ?? false,
-  );
   const plane = replicadPlaneFor(sketch.planeId);
+  const extent = extentOn(plane);
 
   // Each disjoint contour group (see `profileRegionGroups`'s own doc comment) extrudes and
   // cuts its own holes independently, then the whole set fuses into the one body an Extrude
@@ -521,22 +688,9 @@ function buildFeatureSolid(sketch: Sketch, feature: Feature): Solid | null {
   // "cutting" the other when they don't even overlap.
   let combined: Solid | null = null;
   for (const regions of groups) {
-    let solid = drawRegion(regions.outer).sketchOnPlane(plane).extrude(distance) as Solid;
-
-    // Inner regions become through holes rather than separate bodies.
-    for (const inner of regions.inner) {
-      let tool = drawRegion(inner).sketchOnPlane(plane).extrude(distance * 2) as Solid;
-      tool = translateAlongPlaneNormal(tool, plane, -Math.abs(distance) / 2);
-      solid = (solid as unknown as { cut: (other: Solid) => Solid }).cut(tool);
-    }
-
+    const solid = extrudeProfile(drawRegion(regions.outer), regions.inner.map(drawRegion), plane, extent);
     combined = combined ? asBoolean(combined).fuse(solid) : solid;
   }
-
-  if (combined && offset !== 0) {
-    combined = translateAlongPlaneNormal(combined, plane, offset);
-  }
-
   return combined;
 }
 
@@ -546,13 +700,12 @@ function buildFeatureSolid(sketch: Sketch, feature: Feature): Solid | null {
  * `depth`/`endCondition` the same way `buildFeatureSolid` does.
  *
  * A real Rib normally extends automatically until it meets the existing body's faces — this
- * app has no face-picking UI yet to know where those are, so this instead extrudes to an
- * explicit depth, the same as any other sketch-based feature; the user controls how far the
+ * app instead extrudes to an explicit end condition, the same as any other sketch-based feature; the user controls how far the
  * rib reaches rather than it being inferred. Only a single straight segment is supported for
  * now, not a connected chain of several — a zigzag rib is a real follow-up, not
  * fundamentally different, just needing the same multi-segment walk this doesn't have yet.
  */
-function buildRibSolid(sketch: Sketch, feature: Feature): Solid | null {
+function buildRibSolid(sketch: Sketch, feature: Feature, extentOn: (plane: Plane) => Extent): Solid | null {
   const line = sketch.entities.find(
     (entity): entity is LineEntity => entity.kind === "line" && !entity.construction,
   );
@@ -577,17 +730,8 @@ function buildRibSolid(sketch: Sketch, feature: Feature): Solid | null {
     .lineTo([start.x - perpX, start.y - perpY])
     .close();
 
-  const { distance, offset } = extrusionRange(
-    feature.parameters.endCondition ?? "blind",
-    feature.parameters.depth ?? 10,
-    feature.parameters.reversed ?? false,
-  );
   const plane = replicadPlaneFor(sketch.planeId);
-
-  let solid = wallProfile.sketchOnPlane(plane).extrude(distance) as Solid;
-  solid = translateAlongPlaneNormal(solid, plane, offset);
-
-  return solid;
+  return extrudeProfile(wallProfile, [], plane, extentOn(plane));
 }
 
 /** Standard general-purpose twist-drill point angle (included), matching Autodesk Hole
@@ -672,11 +816,11 @@ function buildSeatTool(
  * that came from a plain number (a simple hole) or a clearance/tap-drill lookup in
  * `data/holeStandards.ts` (see `PropertyManager.tsx`'s Hole Wizard section) — this function
  * has no notion of standards or fasteners, only a radius and an end condition, same as
- * `buildFeatureSolid` reusing `extrusionRange` below. `seatType`/`drillPoint` add optional
+ * `buildFeatureSolid`. `seatType`/`drillPoint` add optional
  * extra tools (see `buildSeatTool`/`buildDrillPointCone`), fused onto each point's own
  * cylinder before it joins the rest.
  */
-function buildHoleSolid(sketch: Sketch, feature: Feature): Solid | null {
+function buildHoleSolid(sketch: Sketch, feature: Feature, extentOn: (plane: Plane) => Extent): Solid | null {
   const points = sketch.entities
     .filter((entity): entity is PointEntity => entity.kind === "point")
     .map((entity) => pointById(sketch, entity.at))
@@ -686,24 +830,29 @@ function buildHoleSolid(sketch: Sketch, feature: Feature): Solid | null {
   const radius = Math.max(feature.parameters.radius ?? 3, 0.05);
   const endCondition = feature.parameters.endCondition ?? "through-all";
   const reversed = feature.parameters.reversed ?? false;
-  const { distance, offset } = extrusionRange(endCondition, feature.parameters.depth ?? 10, reversed);
   const plane = replicadPlaneFor(sketch.planeId);
+  const extent = extentOn(plane);
 
   const seatType = feature.parameters.seatType ?? "none";
-  // Which way the hole cuts, for the seat/drill-point tools' own `direction` — same sign
-  // convention `extrusionRange` uses for a blind cut, kept consistent regardless of the
-  // actual end condition chosen (a through-all hole's own `distance`/`offset` are centred
-  // on zero, which has no single "into the material" side to reuse).
-  const cutDirection = reversed ? -1 : 1;
+  // Which way the hole cuts, for the seat/drill-point tools' own `direction`. Up To Surface
+  // goes to whichever side the face is on; the others follow `reversed` (a through-all hole
+  // runs both ways, so it has no single "into the material" side of its own).
+  const cutDirection =
+    extent.kind === "face"
+      ? Math.sign(
+          extent.point.clone().sub(toVector3(plane.origin)).dot(extent.normal) / toVector3(plane.zDir).dot(extent.normal),
+        ) || 1
+      : reversed
+        ? -1
+        : 1;
   const addsDrillPoint = feature.parameters.drillPoint === "angle" && endCondition === "blind";
 
   let solid: Solid | null = null;
   for (const point of points) {
-    let tool = drawCircle(radius).translate(point.x, point.y).sketchOnPlane(plane).extrude(distance) as Solid;
-    tool = translateAlongPlaneNormal(tool, plane, offset);
+    let tool = extrudeProfile(drawCircle(radius).translate(point.x, point.y), [], plane, extent);
 
-    if (addsDrillPoint) {
-      const cone = buildDrillPointCone(plane, point.x, point.y, radius, offset + distance, cutDirection);
+    if (addsDrillPoint && extent.kind === "span") {
+      const cone = buildDrillPointCone(plane, point.x, point.y, radius, reversed ? extent.from : extent.to, cutDirection);
       tool = asBoolean(tool).fuse(cone);
     }
 
@@ -728,16 +877,20 @@ function buildHoleSolid(sketch: Sketch, feature: Feature): Solid | null {
  * all share one plane are instead spread evenly along its normal over the feature's own
  * `depth` — the original behaviour, kept so older documents rebuild unchanged.
  *
- * Only the outer profile of each sketch is used; inner loops (holes) are not lofted — a hole
- * cut afterward composes better anyway, the same as every other feature that already leans on
- * boolean composition instead of doing everything in one operation.
+ * Holes loft too: each hole of the first profile is matched to the nearest unused hole of
+ * the next one, so every profile needs the same number of them.
  *
  * The caller guarantees the sketches either share one `planeId` or sit on pairwise distinct
  * parallel planes (`loftPlanesUsable`).
  */
 function buildLoftSolid(sketches: Sketch[], feature: Feature): Solid | null {
-  const regionsList = sketches.map((sketch) => profileRegions(sketch));
-  if (regionsList.some((regions) => !regions)) return null;
+  const profiles: ProfileRegions[] = [];
+  for (const sketch of sketches) {
+    const groups = profileRegionGroups(sketch);
+    if (groups.length === 0) return null;
+    if (groups.length > 1) throw new Error("Each loft sketch needs exactly one outer profile");
+    profiles.push(groups[0]!);
+  }
 
   const samePlane = sketches.every((sketch) => sketch.planeId === sketches[0]!.planeId);
   const totalDepth = feature.parameters.depth ?? 20;
@@ -746,14 +899,44 @@ function buildLoftSolid(sketches: Sketch[], feature: Feature): Solid | null {
 
   // Profiles on distinct (parallel) planes loft between where they really are; profiles
   // sharing one plane fall back to being spread along its normal by `depth`.
-  const profileSketches = regionsList.map((regions, index) =>
-    drawRegion(regions!.outer).sketchOnPlane(
-      samePlane ? offsetPlane(plane, spacing * index) : replicadPlaneFor(sketches[index]!.planeId),
-    ),
-  );
+  const loft = (regions: (Loop | CircleLoop)[]): Solid => {
+    const [base, ...rest] = regions.map((region, index) =>
+      drawRegion(region).sketchOnPlane(
+        samePlane ? offsetPlane(plane, spacing * index) : replicadPlaneFor(sketches[index]!.planeId),
+      ),
+    );
+    return (base as unknown as { loftWith: (others: unknown[]) => Solid }).loftWith(rest);
+  };
 
-  const [base, ...rest] = profileSketches;
-  return (base as unknown as { loftWith: (others: unknown[]) => Solid }).loftWith(rest);
+  let solid = loft(profiles.map((profile) => profile.outer));
+  for (const holes of matchLoftHoles(profiles, sketches)) solid = asBoolean(solid).cut(loft(holes));
+  return solid;
+}
+
+/** The holes of a loft's profiles as one chain per hole, first profile to last. */
+function matchLoftHoles(profiles: ProfileRegions[], sketches: Sketch[]): (Loop | CircleLoop)[][] {
+  const count = profiles[0]!.inner.length;
+  if (profiles.some((profile) => profile.inner.length !== count)) {
+    throw new Error("Loft profiles must all have the same number of holes");
+  }
+
+  const centre = (region: Loop | CircleLoop, index: number): Vector3 => {
+    const points = "radius" in region ? [region.centre] : region.outline;
+    const x = points.reduce((sum, point) => sum + point.x, 0) / points.length;
+    const y = points.reduce((sum, point) => sum + point.y, 0) / points.length;
+    return new Vector3(...planePointToWorld(replicadPlaneFor(sketches[index]!.planeId), x, y));
+  };
+
+  const chains = profiles[0]!.inner.map((hole) => [hole]);
+  for (let index = 1; index < profiles.length; index += 1) {
+    const unused = [...profiles[index]!.inner];
+    for (const chain of chains) {
+      const from = centre(chain[index - 1]!, index - 1);
+      const distances = unused.map((hole) => centre(hole, index).distanceTo(from));
+      chain.push(unused.splice(distances.indexOf(Math.min(...distances)), 1)[0]!);
+    }
+  }
+  return chains;
 }
 
 /** Whether a multi-plane loft's sketches sit on parallel, pairwise distinct planes. */
@@ -830,18 +1013,6 @@ function planeDirectionToWorld(plane: Plane, x: number, y: number): [number, num
   return [world.x, world.y, world.z];
 }
 
-/** Moves an already-built solid by `distance` along `plane`'s own normal — the plane-aware
- * replacement for a plain `translate([0, 0, distance])`, which only ever moved correctly
- * along *world* Z and happened to be right exactly when `plane` was the Front plane (the
- * kernel's literal "XY", see `replicadPlaneFor`'s own note). Used for a mid-plane/offset
- * end condition and an inner hole-cut tool's own centering shift, both of which mean "along
- * this feature's own sketch-plane normal," not literally along world Z. */
-function translateAlongPlaneNormal(solid: Solid, plane: Plane, distance: number): Solid {
-  if (distance === 0) return solid;
-  const n = plane.zDir;
-  return asTransformable(solid).translate([n.x * distance, n.y * distance, n.z * distance]);
-}
-
 /** `plane`, moved `distance` along its own normal — the plane-object counterpart of the
  * numeric z-offset `sketchOnPlane(planeName, zOffset)` accepts for a named plane string.
  * replicad's own `sketchOnPlane` silently drops that second argument once `plane` is already
@@ -858,10 +1029,7 @@ function offsetPlane(plane: Plane, distance: number): Plane {
  * springs, handles, pipes with bends), otherwise a construction line's two endpoints (a
  * straight path, the same "first construction entity" convention `revolveAxis` already uses
  * for a revolve's axis). A spline doesn't need to be a *construction* spline the way the
- * line does — `profileRegions()` never uses splines for a boss/cut profile either way (its
- * closed-loop walk only looks at line/arc edges), so there is no ordinary, non-path meaning
- * for a spline to be "taken" from, unlike a line, which the same sketch could otherwise mean
- * as a real profile edge.
+ * line does.
  */
 function sweepPathPoints(pathSketch: Sketch): { x: number; y: number }[] | null {
   const spline = pathSketch.entities.find((entity): entity is SplineEntity => entity.kind === "spline");
@@ -883,56 +1051,72 @@ function sweepPathPoints(pathSketch: Sketch): { x: number; y: number }[] | null 
 }
 
 /**
- * Builds a sweep: `profileSketch`'s outer profile, extruded along the path defined by
- * `pathSketch`'s first construction line or spline.
+ * Builds a sweep: `profileSketch`'s closed regions, holes included, carried along the path
+ * defined by `pathSketch`'s first spline or construction line.
  *
- * Unlike every other sketch-based feature here, this does not build everything in one
- * sketch's own local-XY space and rotate the result for display afterward — a sweep whose
- * path leaves the profile's own plane is the entire point of the feature (an extrude already
- * covers "sweep along the profile plane's own normal"). The path is embedded via the path
- * sketch's own true plane (`replicadPlaneFor`, matching `sketchToWorld`'s own convention) —
- * a straight line for two points, an interpolated spline for three or more. The profile sits
- * on its own explicit `Plane`, perpendicular to the path's start tangent (the plane's normal
- * *is* the sweep direction, the standard convention a pipe/sweep needs) — approximated as the
- * direction from the path's first point to its second, which is exact for a straight path and
- * a reasonable estimate of a curved one's initial tangent. `genericSweep`, replicad's
- * lower-level pipe-sweep function, is used directly instead of `Sketch.sweepSketch`'s own
- * `(plane, origin)` callback convenience, which turned out to not honour a supplied plane the
- * way its own types suggest (empirically, every attempt through it produced a sweep aligned
- * to a fixed axis regardless of the path actually given to it) — worth another look someday,
- * but not blocking on understanding why once a lower-level path this function fully controls
- * itself produces a correct result.
+ * The profile is swept from exactly where it was sketched, so one end of the path has to lie
+ * on the profile's plane; a path drawn the other way round is swept from its far end. The
+ * one exception is a path that starts out *inside* the profile's own plane (both drawn on
+ * the same plane, typically). It cannot sweep that profile in place, so the sketch origin is
+ * put on the path's start and the profile turned square to it.
+ *
+ * `genericSweep`, replicad's lower-level pipe-sweep function, is used directly rather than
+ * `Sketch.sweepSketch`, whose `(plane, origin)` callback did not honour the supplied plane.
  */
 function buildSweepSolid(profileSketch: Sketch, pathSketch: Sketch): Solid | null {
-  const regions = profileRegions(profileSketch);
-  if (!regions) return null;
+  const groups = profileRegionGroups(profileSketch);
+  if (groups.length === 0) return null;
 
-  const pathPoints = sweepPathPoints(pathSketch);
+  let pathPoints = sweepPathPoints(pathSketch);
   if (!pathPoints) return null;
 
-  const worldPoints = pathPoints.map((point) => sketchToWorld(pathSketch.planeId, point.x, point.y, activePlaneFeatures));
-  const tangent = worldPoints[1].clone().sub(worldPoints[0]).normalize();
+  const world = (point: { x: number; y: number }) =>
+    sketchToWorld(pathSketch.planeId, point.x, point.y, activePlaneFeatures);
+  const startTangent = (points: { x: number; y: number }[]) => world(points[1]!).sub(world(points[0]!)).normalize();
+
+  const drawnPlane = replicadPlaneFor(profileSketch.planeId);
+  const normal = toVector3(drawnPlane.zDir);
+  const onProfilePlane = (point: { x: number; y: number }) =>
+    Math.abs(world(point).sub(toVector3(drawnPlane.origin)).dot(normal)) < 1e-4;
+
+  if (!onProfilePlane(pathPoints[0]!) && onProfilePlane(pathPoints[pathPoints.length - 1]!)) {
+    pathPoints = [...pathPoints].reverse();
+  }
+  const tangent = startTangent(pathPoints);
   if (tangent.lengthSq() < 1e-12) return null;
 
-  const perpendicular = perpendicularTo(tangent);
-  const origin: [number, number, number] = [worldPoints[0].x, worldPoints[0].y, worldPoints[0].z];
-  const tangentArray: [number, number, number] = [tangent.x, tangent.y, tangent.z];
-  const perpendicularArray: [number, number, number] = [perpendicular.x, perpendicular.y, perpendicular.z];
+  let profilePlane = drawnPlane;
+  if (Math.abs(tangent.dot(normal)) < 1e-3) {
+    const start = world(pathPoints[0]!);
+    const across = perpendicularTo(tangent);
+    profilePlane = new Plane(
+      [start.x, start.y, start.z],
+      [across.x, across.y, across.z],
+      [tangent.x, tangent.y, tangent.z],
+    );
+  } else if (!onProfilePlane(pathPoints[0]!)) {
+    throw new Error("One end of the sweep path must lie on the profile sketch's plane");
+  }
 
-  const pathPlane = replicadPlaneFor(pathSketch.planeId);
   const pathDrawing =
     pathPoints.length === 2
-      ? draw([pathPoints[0].x, pathPoints[0].y])
-          .lineTo([pathPoints[1].x, pathPoints[1].y])
+      ? draw([pathPoints[0]!.x, pathPoints[0]!.y])
+          .lineTo([pathPoints[1]!.x, pathPoints[1]!.y])
           .done()
       : drawPointsInterpolation(pathPoints.map((point): [number, number] => [point.x, point.y]));
-  const spineWire = (pathDrawing.sketchOnPlane(pathPlane) as unknown as { wire: unknown }).wire;
+  const pathPlane = replicadPlaneFor(pathSketch.planeId);
+  const wireOf = (drawing: Drawing, plane: Plane) =>
+    (drawing.sketchOnPlane(plane) as unknown as { wire: unknown }).wire as never;
+  const sweep = (region: Loop | CircleLoop): Solid =>
+    genericSweep(wireOf(drawRegion(region), profilePlane), wireOf(pathDrawing, pathPlane), {});
 
-  const profilePlane = new Plane(origin, perpendicularArray, tangentArray);
-  const profileWire = (drawRegion(regions.outer).sketchOnPlane(profilePlane) as unknown as { wire: unknown })
-    .wire;
-
-  return genericSweep(profileWire as never, spineWire as never, {});
+  let combined: Solid | null = null;
+  for (const { outer, inner } of groups) {
+    let solid = sweep(outer);
+    for (const hole of inner) solid = asBoolean(solid).cut(sweep(hole));
+    combined = combined ? asBoolean(combined).fuse(solid) : solid;
+  }
+  return combined;
 }
 
 /**
@@ -1008,6 +1192,14 @@ export function rebuildDocumentSync(
   } finally {
     activePlaneFeatures = previousPlaneFeatures;
   }
+}
+
+/** Features that modify the whole body in place instead of adding or removing a solid. */
+const DRESS_UP_KINDS: ReadonlySet<Feature["kind"]> = new Set(["fillet", "chamfer", "shell", "draft"]);
+
+function changesVolume(before: Solid, after: Solid): boolean {
+  const volume = measureVolume(before as never);
+  return Math.abs(measureVolume(after as never) - volume) > Math.max(1e-6, Math.abs(volume) * 1e-9);
 }
 
 function replay(features: Feature[], sketches: Record<string, Sketch>, persist: boolean): RebuildResult {
@@ -1093,6 +1285,12 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
     if (isPatternKind) {
       const sourceId = feature.parents.find((parent) => featureSolids.has(parent));
       const source = sourceId ? featureSolids.get(sourceId) : undefined;
+      const sourceKind = evaluated.find((candidate) => candidate.id === sourceId)?.kind;
+      if (sourceKind && DRESS_UP_KINDS.has(sourceKind)) {
+        // A dress-up has no solid of its own — what it recorded is the whole body.
+        errors[feature.id] = `A ${sourceKind} can't be repeated on its own — pattern the feature it was applied to`;
+        continue;
+      }
       if (!source) {
         errors[feature.id] = "No feature selected to pattern";
         continue;
@@ -1115,7 +1313,17 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
           continue;
         }
 
-        current = applyOperation(current, patterned, source.operation);
+        const result = applyOperation(current, patterned, source.operation);
+        if (feature.kind === "circular-pattern" && !changesVolume(current, result)) {
+          errors[feature.id] = "The copies land on the original — set the pattern's centre";
+          continue;
+        }
+        current = result;
+        // Seed and copies together, so this pattern can itself be patterned or mirrored.
+        featureSolids.set(feature.id, {
+          solid: asBoolean(source.solid).fuse(patterned),
+          operation: source.operation,
+        });
       } catch (error) {
         errors[feature.id] = error instanceof Error ? error.message : "Pattern failed";
       }
@@ -1125,12 +1333,7 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
     // Fillet/Chamfer/Shell/Draft all act on the body as a whole (dress-up features, not
     // built from a sketch), so unlike an extrude/revolve/hole they need no `parents` lookup
     // — whatever `current` is by this point in the history is what they modify in place.
-    if (
-      feature.kind === "fillet" ||
-      feature.kind === "chamfer" ||
-      feature.kind === "shell" ||
-      feature.kind === "draft"
-    ) {
+    if (DRESS_UP_KINDS.has(feature.kind)) {
       if (!current) {
         errors[feature.id] = `Nothing to ${feature.kind}: add a boss feature first`;
         continue;
@@ -1222,13 +1425,23 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
     const sketch = sketches[sketchId];
 
     try {
+      // Falls back to the feature's own kind for a document/undo-history entry saved
+      // before `operation` existed — the cut-* kinds always meant "cut" and the boss
+      // kinds always meant "join", so an absent value still resolves to what it already
+      // was rather than silently changing behaviour on old documents. A hole always cuts
+      // and a rib always joins; neither has a join/cut/intersect choice to begin with.
+      const operation: BooleanOperation =
+        feature.parameters.operation ??
+        (isHoleKind || feature.kind === "cut-extrude" || feature.kind === "cut-revolve" ? "cut" : "join");
+      const extentOn = (plane: Plane) =>
+        resolveExtent(feature, plane, current, operation, isHoleKind ? "through-all" : "blind");
       const solid = isRevolveKind
         ? buildRevolveSolid(sketch, feature)
         : isHoleKind
-          ? buildHoleSolid(sketch, feature)
+          ? buildHoleSolid(sketch, feature, extentOn)
           : isRibKind
-            ? buildRibSolid(sketch, feature)
-            : buildFeatureSolid(sketch, feature);
+            ? buildRibSolid(sketch, feature, extentOn)
+            : buildFeatureSolid(sketch, feature, extentOn);
       if (!solid) {
         errors[feature.id] = isRevolveKind
           ? "The sketch has no closed profile to revolve"
@@ -1240,14 +1453,6 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
         continue;
       }
 
-      // Falls back to the feature's own kind for a document/undo-history entry saved
-      // before `operation` existed — the cut-* kinds always meant "cut" and the boss
-      // kinds always meant "join", so an absent value still resolves to what it already
-      // was rather than silently changing behaviour on old documents. A hole always cuts
-      // and a rib always joins; neither has a join/cut/intersect choice to begin with.
-      const operation: BooleanOperation =
-        feature.parameters.operation ??
-        (isHoleKind || feature.kind === "cut-extrude" || feature.kind === "cut-revolve" ? "cut" : "join");
       featureSolids.set(feature.id, { solid, operation });
       if (operation !== "join" && !current) {
         errors[feature.id] =
