@@ -12,6 +12,7 @@ import type { MeshData } from "@/kernel/rebuild";
 import { selectComponentNow, useActiveComponentGeometry, useSelectedComponentId } from "@/state/assemblyStore";
 import { useDocumentStore } from "@/state/documentStore";
 import { useSettingsStore } from "@/state/settingsStore";
+import { checkIsCurrent, useInterferenceCheck, type Clash } from "@/state/interferenceStore";
 import { useMateSession } from "@/state/mateStore";
 import { edgeRefFromMesh, faceRefFromMesh, groupForRef } from "@/topology/meshRefs";
 import type { TopoRef } from "@/topology/topoRef";
@@ -19,6 +20,9 @@ import type { AssemblyComponent, MateKind } from "@/types/document";
 
 import { useClickGuard } from "../controls/useClickGuard";
 import { nearestEdgeGroupId, snapToNearestEdge } from "./edgePicking";
+
+/** Same red as an unbuildable feature: this needs fixing, it isn't a selection. */
+const CLASH_COLOR = "#e5342b";
 
 /** Same colour as a feature's picked faces and edges in `SolidModel.tsx`. */
 const PICKED_COLOR = "#ff2f92";
@@ -59,7 +63,33 @@ export function AssemblyModel() {
           />
         );
       })}
+      <Clashes components={components} />
     </>
+  );
+}
+
+/** The shared volumes an interference check found, drawn through the parts around them. */
+function Clashes({ components }: { components: AssemblyComponent[] }) {
+  const check = useInterferenceCheck();
+  const geometry = useActiveComponentGeometry();
+  if (!check || !checkIsCurrent(check, components, geometry)) return null;
+  const shown = check.selected === null ? check.clashes : check.clashes.slice(check.selected, check.selected + 1);
+  return shown.map((clash) => <ClashVolume key={clash.between.join()} clash={clash} />);
+}
+
+function ClashVolume({ clash }: { clash: Clash }) {
+  const geometry = useMemo(() => {
+    const buffer = new BufferGeometry();
+    buffer.setAttribute("position", new BufferAttribute(clash.positions, 3));
+    buffer.setIndex(new BufferAttribute(clash.indices, 1));
+    return buffer;
+  }, [clash.positions, clash.indices]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+
+  return (
+    <mesh geometry={geometry} raycast={() => null} renderOrder={1}>
+      <meshBasicMaterial color={CLASH_COLOR} transparent opacity={0.75} depthTest={false} />
+    </mesh>
   );
 }
 

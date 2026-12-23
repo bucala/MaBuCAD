@@ -7,6 +7,30 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Interference, assembly export and parts list (v0.39.0)
+
+### Added
+- **Interference** on the Assembly tab finds every pair of components that overlap, shows the
+  shared volume in red and gives its size. Parts that only touch, or a pin that exactly fits
+  its hole, don't count. The result is marked when the assembly changes afterwards.
+- **Export STEP and STL for assemblies.** STEP keeps the structure: each part is written once,
+  and every component is a named use of it.
+- **Drawings of assemblies.** Insert Model View accepts a saved assembly as well as a part.
+  Projected, section and auxiliary views work on it, and so does Update Views, including after
+  only a part has changed.
+- **Bill of Materials** for an assembly lists each part once with its quantity and material.
+
+### Changed
+- Running Bill of Materials again refreshes the table already on the sheet instead of adding
+  another one.
+
+### Good to know
+- Export and drawing views stop with a message when a component's part file can't be read.
+  Suppress the component to leave it out on purpose.
+- The out-of-date mark on a drawing watches the assembly's own file. After changing only a
+  part, run Update Views yourself.
+- The parts list is a snapshot, like the hole table: run the command again after a change.
+
 ## 2026-12-23 — Assembly mates (v0.38.0)
 
 ### Added

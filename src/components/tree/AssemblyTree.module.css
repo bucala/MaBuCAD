@@ -147,3 +147,10 @@
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
 }
+
+.check {
+  flex: none;
+  margin-bottom: var(--space-2);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--stroke-divider);
+}

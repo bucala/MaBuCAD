@@ -162,13 +162,18 @@ export function auxiliaryCamera(
  * own recompute, the same "can go out of date" relationship a SolidWorks drawing has with
  * its referenced part. The rebuild and projection run in one turn after kernel startup.
  *
+ * An assembly has no features to rebuild; its parts arrive already put together in
+ * `assembled`, which every projection below passes on here.
+ *
  * Returns `null` when the referenced document has no built geometry (an empty part, or
  * one that fails to build at all).
  */
 function rebuildPartShape(
   document: CadDocument,
   sketches: Record<string, Sketch>,
+  assembled?: AnyShape,
 ): { shape: AnyShape; errors: Record<string, string> } | null {
+  if (assembled) return { shape: assembled, errors: {} };
   const built = document.features.slice(0, document.rollbackIndex);
   const result = rebuildDocumentSync(built, sketches);
   const shape = getCurrentShape();
@@ -335,9 +340,10 @@ function holeDecorationsFor(
 export async function rebuildAndProjectPart(
   document: CadDocument,
   sketches: Record<string, Sketch>,
+  assembled?: AnyShape,
 ): Promise<{ views: ProjectedViews; errors: Record<string, string> } | null> {
   await initKernel();
-  const built = rebuildPartShape(document, sketches);
+  const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
 
   const iso = isometricCamera();
@@ -379,9 +385,10 @@ export async function rebuildAndProjectAuxiliary(
   projection: OrthoProjection,
   tiltAxis: AuxiliaryTiltAxis,
   angle: number,
+  assembled?: AnyShape,
 ): Promise<ProjectedGeometry | null> {
   await initKernel();
-  const built = rebuildPartShape(document, sketches);
+  const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
 
   const geometry = projectOne(built.shape, auxiliaryCamera(projection, tiltAxis, angle));
@@ -624,9 +631,10 @@ export async function rebuildAndProjectSection(
   axis: "x" | "y" | "z",
   offset: number,
   keepPositiveSide: boolean,
+  assembled?: AnyShape,
 ): Promise<SectionGeometry | null> {
   await initKernel();
-  const built = rebuildPartShape(document, sketches);
+  const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
   return cutAndProjectSection(built.shape, axis, offset, keepPositiveSide);
 }

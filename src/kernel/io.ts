@@ -124,6 +124,87 @@ export function nameStepModel(step: string, modelName: string): string {
   return named;
 }
 
+/** One STEP record this app renames, with the references that tell which part it belongs to. */
+const ASSEMBLY_RECORD = new RegExp(
+  `#(\\d+)\\s*=\\s*(NEXT_ASSEMBLY_USAGE_OCCURRENCE|PRODUCT_DEFINITION_SHAPE|PRODUCT_DEFINITION_FORMATION|PRODUCT_DEFINITION|PRODUCT|SHAPE_DEFINITION_REPRESENTATION|ADVANCED_BREP_SHAPE_REPRESENTATION|SHAPE_REPRESENTATION|MANIFOLD_SOLID_BREP)\\s*\\(((?:${STEP_LITERAL}|[^';])*)\\)\\s*;`,
+  "g",
+);
+
+/**
+ * As `nameStepModel`, for an assembly: names the assembly itself, each part, and each
+ * component's occurrence of its part. `components` are in the order they were written.
+ *
+ * The writer already emits a real assembly — a product per distinct part and one
+ * `NEXT_ASSEMBLY_USAGE_OCCURRENCE` per component — so only names are filled in, found by
+ * following the records' own references rather than by their order in the file.
+ */
+export function nameStepAssembly(
+  step: string,
+  assemblyName: string,
+  components: readonly { component: string; part: string }[],
+): string {
+  const records = new Map<string, { type: string; refs: string[] }>();
+  const uses: { id: string; parent: string; child: string }[] = [];
+  for (const [, id, type, body] of step.matchAll(ASSEMBLY_RECORD)) {
+    const refs = [...body!.replace(new RegExp(STEP_LITERAL, "g"), "").matchAll(/#(\d+)/g)].map((match) => match[1]!);
+    records.set(id!, { type: type!, refs });
+    if (type === "NEXT_ASSEMBLY_USAGE_OCCURRENCE") uses.push({ id: id!, parent: refs[0]!, child: refs[1]! });
+  }
+
+  const children = new Set(uses.map((use) => use.child));
+  const root = uses.find((use) => !children.has(use.parent))?.parent;
+  const top = uses.filter((use) => use.parent === root);
+  if (!root || top.length !== components.length) throw new Error("STEP writer output has an unexpected assembly structure");
+
+  // Product definition → name; several bodies in one part are a level of their own.
+  const definitions = new Map([[root, assemblyName]]);
+  const names = new Map<string, string>();
+  top.forEach(({ id, child }, index) => {
+    if ((definitions.get(child) ?? components[index]!.part) !== components[index]!.part) {
+      throw new Error("STEP writer output has its components in an unexpected order");
+    }
+    names.set(id, components[index]!.component);
+    definitions.set(child, components[index]!.part);
+  });
+  const bodies = new Map<string, number>();
+  for (const { id, parent, child } of uses) {
+    if (parent === root) continue;
+    const body = (bodies.get(parent) ?? 0) + 1;
+    bodies.set(parent, body);
+    const name = `${definitions.get(parent) ?? assemblyName} - ${body}`;
+    names.set(id, name);
+    if (!definitions.has(child)) definitions.set(child, name);
+  }
+
+  for (const [id, name] of definitions) {
+    const product = records.get(records.get(id)?.refs[0] ?? "")?.refs[0];
+    if (!product || records.get(product)?.type !== "PRODUCT") throw new Error("STEP writer output has no PRODUCT metadata record");
+    names.set(product, name);
+  }
+  for (const { type, refs } of records.values()) {
+    if (type !== "SHAPE_DEFINITION_REPRESENTATION") continue;
+    const name = definitions.get(records.get(refs[0]!)?.refs[0] ?? "");
+    const shape = records.get(refs[1]!);
+    if (!name || !shape) continue;
+    names.set(refs[1]!, name);
+    for (const item of shape.refs) if (records.get(item)?.type === "MANIFOLD_SOLID_BREP") names.set(item, name);
+  }
+
+  return step
+    .replace(new RegExp(`(\\bFILE_NAME\\s*\\(\\s*)${STEP_LITERAL}`), (_, start: string) => `${start}'${stepString(assemblyName)}'`)
+    .replace(ASSEMBLY_RECORD, (record, id: string, type: string) => {
+      const name = names.get(id);
+      if (name === undefined) return record;
+      const literal = `'${stepString(name)}'`;
+      const strings = new RegExp(`${STEP_LITERAL}(\\s*,\\s*)${STEP_LITERAL}`);
+      if (type === "PRODUCT") return record.replace(strings, (_, comma: string) => `${literal}${comma}${literal}`);
+      if (type === "NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+        return record.replace(strings, (both, comma: string) => `${both.slice(0, both.indexOf(comma))}${comma}${literal}`);
+      }
+      return record.replace(new RegExp(STEP_LITERAL), () => literal);
+    });
+}
+
 /**
  * Serialises the current model.
  *

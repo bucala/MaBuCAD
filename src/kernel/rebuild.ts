@@ -121,6 +121,9 @@ export interface RebuildResult {
   errors: Record<string, string>;
   /** New placement of each reference plane whose face has moved since it was last stored. */
   planeFrames?: Record<string, StoredFrame>;
+  /** The solid behind `mesh`, only for a rebuild that isn't kept (`persist` false). It may
+   * belong to the kept rebuild's checkpoints, so copy it before holding on to it. */
+  solid?: Solid;
 }
 
 /** Anything replicad hands back that can be extruded, cut and meshed. */
@@ -1663,6 +1666,7 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
 
   return {
     ...moved,
+    ...(!persist && { solid: body }),
     mesh: {
       positions: Float32Array.from(triangulated.vertices),
       normals: Float32Array.from(triangulated.normals),

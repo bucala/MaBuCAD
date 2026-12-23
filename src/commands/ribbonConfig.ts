@@ -339,7 +339,7 @@ export const RIBBON_TABS: RibbonTab[] = [
         id: "drawing-tables",
         label: "Tables",
         items: [
-          { id: "table.bom", label: "Bill of Materials", icon: Columns3, size: "small", description: "Insert a BOM table" },
+          { id: "table.bom", label: "Bill of Materials", icon: Columns3, size: "small", description: "List the parts of the part or assembly shown, or refresh the list already inserted" },
           { id: "table.hole", label: "Hole Table", icon: Grid3x3, size: "small", description: "Insert an ordinate-referenced hole table" },
         ],
       },

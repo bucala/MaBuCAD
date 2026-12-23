@@ -168,3 +168,61 @@ test("mates hold two components together, through editing, dragging and saving",
   await expect(mates.getByRole("option")).toHaveCount(0);
   await expect(rows).toHaveCount(2);
 });
+
+test("an assembly is checked for overlaps, exported and drawn with its parts list", async ({ page }) => {
+  await page.goto("/");
+  await createRectangleSketch(page);
+  await extrudeCurrentSketch(page);
+  const partPath = (await (await saveDocumentAs(page)).path())!;
+  const newDocument = async (kind: RegExp) => {
+    await page.getByRole("button", { name: "File", exact: true }).click();
+    await page.getByRole("menuitem", { name: "New" }).click();
+    await page.getByRole("dialog", { name: "New Document" }).getByRole("button", { name: kind }).click();
+  };
+  await newDocument(/^Assembly/);
+  await page.getByRole("tab", { name: "Feature Manager" }).click();
+  const rows = page.getByTestId("assembly-tree").getByRole("treeitem");
+  await insertComponent(page, partPath);
+  await expect(rows).toHaveCount(1);
+  await insertComponent(page, partPath);
+  await expect(rows).toHaveCount(2);
+
+  // Side by side nothing overlaps; pushed 10 mm to the side of the first, the second does.
+  await ribbonButton(page, "Interference").click();
+  const check = page.getByTestId("interference");
+  await expect(check).toContainText("No components overlap.");
+  const x = page.getByTestId("component-placement").getByLabel("X position");
+  await x.fill("10");
+  await x.press("Enter");
+  await expect(check).toContainText("The assembly has changed since this check.");
+  await check.getByRole("button", { name: "Check Again" }).click();
+  await expect(check).toContainText("Overlapping pairs: 1");
+  await expect(check.getByRole("option")).toContainText(/<1> – .*<2>.*mm³/);
+  await check.getByRole("button", { name: "Close Check" }).click();
+  await expect(check).toHaveCount(0);
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Export STEP…" }).click();
+  const step = readFileSync((await (await download).path())!, "utf8");
+  expect(step.match(/= NEXT_ASSEMBLY_USAGE_OCCURRENCE\(/g)).toHaveLength(2);
+  expect(step.match(/= MANIFOLD_SOLID_BREP\(/g)).toHaveLength(1);
+
+  const assemblyPath = (await (await saveDocumentAs(page)).path())!;
+  await newDocument(/^Drawing/);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Insert Model View" }).click();
+  await (await chooser).setFiles(assemblyPath);
+  await page.getByRole("dialog").getByRole("button", { name: /^Front/ }).click();
+  await expect(page.getByText(/^Showing/)).toBeVisible();
+
+  const again = page.waitForEvent("filechooser");
+  await page.getByTestId("ribbon").getByRole("tab", { name: "Drawing" }).click();
+  await ribbonButton(page, "Bill of Materials").click();
+  await (await again).setFiles(assemblyPath);
+  await expect(page.getByText("BILL OF MATERIALS")).toBeVisible();
+  const saved = JSON.parse(readFileSync((await (await saveDocumentAs(page)).path())!, "utf8")) as {
+    document: { drawing: { tables: { rows: string[][] }[] } };
+  };
+  expect(saved.document.drawing.tables[0]!.rows.slice(1).map((row) => [row[0], row[3]])).toEqual([["1", "2"]]);
+});

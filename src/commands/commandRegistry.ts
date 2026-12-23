@@ -17,6 +17,7 @@ import { useTemplateStore } from "@/state/templateStore";
 import { useViewportStore } from "@/state/viewportStore";
 
 import { runInsertComponent, runUpdateComponents } from "./assemblyCommands";
+import { runInterferenceCheck } from "@/commands/interferenceCommands";
 import { removeMate, startMate } from "./mateCommands";
 import { runOpenDocument, runSaveDocument, runSaveDocumentAs } from "./documentIO";
 import {
@@ -444,6 +445,7 @@ const DIRECT_COMMANDS: Record<string, () => void> = {
 
   "assembly.insert": () => void runInsertComponent(),
   "assembly.update": runUpdateComponents,
+  "assembly.interference": () => void runInterferenceCheck(),
   "mate.coincident": () => startMate("coincident"),
   "mate.concentric": () => startMate("concentric"),
   "mate.parallel": () => startMate("parallel"),

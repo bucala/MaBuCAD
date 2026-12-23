@@ -1,9 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { analyseAssembly } from "@/assembly/mates";
+import { loadText, plateText } from "@/assembly/testParts";
 import { transformToMatrix } from "@/assembly/transforms";
 import { DOCUMENT_FORMAT_VERSION, validateSavedDocument } from "@/io/documentValidation";
-import { loadPartMesh } from "@/kernel/componentLoader";
 import { initKernel } from "@/kernel/occ";
 import type { MeshData } from "@/kernel/rebuild";
 import { activeTabIdNow, sourceKeyOf, useAssemblyStore } from "@/state/assemblyStore";
@@ -18,39 +18,7 @@ import { activeMeshOf, moveComponent, pickMateEnd, removeMate, settleAssembly, s
 
 /** Real parts from the real kernel, mated through the same calls the viewport makes. */
 
-/** A 40×40 plate of the given height with a 10 mm bore through its middle at (20, 20). */
-async function plate(height: number, bored = true): Promise<MeshData> {
-  const corners = [[0, 0], [40, 0], [40, 40], [0, 40]];
-  const base = { suppressed: false, isDefault: false };
-  const features = [
-    { ...base, id: "body", name: "body", kind: "extrude", parents: ["s"], parameters: { depth: height, endCondition: "blind", operation: "join" } },
-    { ...base, id: "bore", name: "bore", kind: "cut-extrude", parents: ["c"], suppressed: !bored, parameters: { depth: height, endCondition: "through-all", operation: "cut" } },
-  ];
-  const empty = { constraints: [], dimensions: [] };
-  const sketches = {
-    s: {
-      ...empty,
-      id: "s",
-      planeId: "plane-front",
-      points: corners.map(([x, y], i) => ({ id: `p${i}`, x, y })),
-      entities: corners.map((_, i) => ({ id: `l${i}`, kind: "line", start: `p${i}`, end: `p${(i + 1) % 4}`, construction: false })),
-    },
-    c: {
-      ...empty,
-      id: "c",
-      planeId: "plane-front",
-      points: [{ id: "cp", x: 20, y: 20 }],
-      entities: [{ id: "cc", kind: "circle", center: "cp", radius: 5, construction: false }],
-    },
-  };
-  const file = JSON.stringify({
-    formatVersion: DOCUMENT_FORMAT_VERSION,
-    unitSystem: "MMGS",
-    document: { id: "doc", name: "Plate", kind: "part", features, rollbackIndex: features.length },
-    sketches,
-  });
-  return (await loadPartMesh(file, "Plate.mabucad")).mesh;
-}
+const plate = (height: number, bored = true) => loadText(plateText(height, { bored }));
 
 const source = { fileName: "Plate.mabucad", path: null };
 const store = () => useDocumentStore.getState();

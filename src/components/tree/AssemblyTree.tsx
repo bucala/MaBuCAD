@@ -15,6 +15,7 @@ import { useGeometryStore } from "@/state/geometryStore";
 import type { AssemblyComponent, ComponentTransform } from "@/types/document";
 
 import { FeatureTree } from "./FeatureTree";
+import { InterferenceList } from "./InterferenceList";
 import { MateList } from "./MateList";
 import { NumberField } from "./NumberField";
 import styles from "./AssemblyTree.module.css";
@@ -42,6 +43,7 @@ function AssemblyTree() {
 
   return (
     <div className={styles.components} data-testid="assembly-tree">
+      <InterferenceList />
       <div className={styles.heading}>{t("assembly.tree.title", "Components")}</div>
       {components.length === 0 && (
         <div className={styles.empty}>

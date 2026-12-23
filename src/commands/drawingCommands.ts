@@ -1,3 +1,6 @@
+import type { MeshOf } from "@/assembly/mates";
+import { billOfMaterials, placeParts, type BomLine } from "@/assembly/parts";
+import { assembledShape, loadAssemblyParts } from "@/commands/assemblySource";
 import {
   DEFAULT_PROJECTION_METHOD,
   clampBrokenBand,
@@ -8,7 +11,8 @@ import {
   SHEET_MARGIN,
 } from "@/commands/drawingViewLayout";
 import { openFile, readFileAtPath, statAtPath } from "@/io/files";
-import { PART_FILE_EXTENSION, parseSavedPart } from "@/io/partFiles";
+import { materialOf, PART_FILE_EXTENSION, parseSavedModel } from "@/io/partFiles";
+import { partOf } from "@/kernel/componentLoader";
 import {
   rebuildAndProjectAuxiliary,
   rebuildAndProjectPart,
@@ -36,7 +40,7 @@ import type {
 /**
  * Drawing-only commands: Insert Model View and Update Views.
  *
- * Both read a saved `.mabucad` Part file independently of whatever tabs happen to be open
+ * Both read a saved `.mabucad` Part or Assembly file independently of whatever tabs happen to be open
  * (see `workspaceStore.ts`'s own doc comment on why a Drawing references a file rather
  * than another open document directly) and project it into the active Drawing's sheet.
  */
@@ -55,7 +59,7 @@ function captureDrawingCommand(): () => boolean {
   };
 }
 
-/** Picks a saved Part file, projects every direction (cheap — `rebuildAndProjectPart`
+/** Picks a saved Part or Assembly file, projects every direction (cheap — `rebuildAndProjectPart`
  * always computes all seven regardless of how many get placed), and opens the orientation
  * picker rather than placing any view itself — the user's chosen direction becomes the
  * drawing's own "front" and is the only view `runPlaceModelView` places. */
@@ -68,11 +72,11 @@ export async function runInsertModelView(): Promise<void> {
     if (!picked) return;
 
     const text = new TextDecoder().decode(picked.data);
-    const parsed = parseSavedPart(text, picked.name);
+    showToast("Generating views…", 15000);
+    const source = await sourceFromText(text, picked.name, picked.path);
     if (!isCurrent()) return;
 
-    showToast("Generating views…", 15000);
-    const projected = await rebuildAndProjectPart(parsed.document, parsed.sketches);
+    const projected = await rebuildAndProjectPart(source.document, source.sketches, shapeOf(source));
     if (!projected) {
       showToast(`${picked.name} has no geometry to project`, 5000);
       return;
@@ -88,7 +92,7 @@ export async function runInsertModelView(): Promise<void> {
       // `sourceContentHash` always needed, just computed before the user's orientation pick
       // instead of after.
       sourceStamp,
-      sourceContentHash: contentHash(text),
+      sourceContentHash: source.contentHash,
       views: projected.views,
     });
     showToast("Choose the model's main view orientation", 3000);
@@ -138,8 +142,34 @@ export function runToggleProjectionMethod(): void {
   useDocumentStore.getState().layoutDrawingViews(next);
 }
 
+interface DrawingSource {
+  document: CadDocument;
+  sketches: Record<string, Sketch>;
+  label: string;
+  path: string | null;
+  /** Covers everything the views are drawn from, an assembly's parts included. */
+  contentHash: string;
+  /** An assembly's loaded parts, by component. */
+  meshOf?: MeshOf;
+}
+
+async function sourceFromText(text: string, label: string, path: string | null): Promise<DrawingSource> {
+  const { document, sketches } = parseSavedModel(text, label);
+  const hash = contentHash(text);
+  if (!document.assembly) return { document, sketches, label, path, contentHash: hash };
+
+  const meshOf = await loadAssemblyParts(document);
+  const parts = placeParts(document.assembly, meshOf).parts.map(({ mesh }) => partOf(mesh)?.contentHash);
+  return { document, sketches, label, path, contentHash: contentHash([hash, ...parts].join()), meshOf };
+}
+
+/** The shape to draw for an assembly; a part's own is rebuilt by the projection itself. */
+function shapeOf({ document, meshOf }: DrawingSource) {
+  return document.assembly && meshOf ? assembledShape(document.assembly, meshOf) : undefined;
+}
+
 /**
- * Reads whatever Part file a Drawing's `sourcePart` points to — silently under Tauri when
+ * Reads whatever Part or Assembly file a Drawing's `sourcePart` points to — silently under Tauri when
  * a real path was captured, or by re-prompting with the file picker in the browser (or if
  * the part was never picked, e.g. `null` `sourcePart`, which every caller here already
  * guards against before calling this). Shared by Update Views and by creating a new
@@ -148,13 +178,7 @@ export function runToggleProjectionMethod(): void {
 export async function readSourcePart(
   sourcePart: NonNullable<DrawingSheetData["sourcePart"]>,
   promptMessage: string,
-): Promise<{
-  document: CadDocument;
-  sketches: Record<string, Sketch>;
-  label: string;
-  path: string | null;
-  contentHash: string;
-} | null> {
+): Promise<DrawingSource | null> {
   let label = sourcePart.fileName;
   let path = sourcePart.path;
   let data: ArrayBuffer | undefined;
@@ -172,8 +196,7 @@ export async function readSourcePart(
     ({ name: label, path, data } = picked);
   }
   const text = new TextDecoder().decode(data);
-  const { document, sketches } = parseSavedPart(text, label);
-  return { document, sketches, label, path, contentHash: contentHash(text) };
+  return sourceFromText(text, label, path);
 }
 
 /**
@@ -212,7 +235,7 @@ export async function runUpdateViews(): Promise<void> {
     }
 
     showToast("Updating views…", 15000);
-    const projected = await rebuildAndProjectPart(partDocument, sketches);
+    const projected = await rebuildAndProjectPart(partDocument, sketches, shapeOf(source));
     if (!projected) {
       showToast(`${label} has no geometry to project`, 5000);
       return;
@@ -296,7 +319,14 @@ export async function runCreateSectionView(
     const { axis, offset } = sectionAxisAndOffset(sourceView.projection as OrthoProjection, orientation, u, v);
 
     showToast("Creating section view…", 15000);
-    const projected = await rebuildAndProjectSection(source.document, source.sketches, axis, offset, !flipped);
+    const projected = await rebuildAndProjectSection(
+      source.document,
+      source.sketches,
+      axis,
+      offset,
+      !flipped,
+      shapeOf(source),
+    );
     if (!projected) {
       showToast(`${source.label} has no geometry to project there`, 5000);
       return;
@@ -503,6 +533,7 @@ export async function runCreateAuxiliaryView(
       sourceView.projection as OrthoProjection,
       tiltAxis,
       angle,
+      shapeOf(source),
     );
     if (!projected) {
       showToast(`${source.label} has no geometry to project`, 5000);
@@ -568,7 +599,7 @@ export async function runCreateProjectedView(
     if (!source || !isCurrent()) return;
 
     showToast("Creating projected view…", 15000);
-    const projected = await rebuildAndProjectPart(source.document, source.sketches);
+    const projected = await rebuildAndProjectPart(source.document, source.sketches, shapeOf(source));
     if (!projected) {
       showToast(`${source.label} has no geometry to project`, 5000);
       return;
@@ -643,6 +674,10 @@ export async function runInsertHoleTable(): Promise<void> {
     if (!source || !isCurrent()) return;
 
     const { document: partDocument, sketches } = source;
+    if (partDocument.assembly) {
+      showToast("A hole table needs a drawing of a single part", 5000);
+      return;
+    }
     const holeFeatures = partDocument.features
       .slice(0, partDocument.rollbackIndex)
       .filter((feature) => feature.kind === "hole" && !feature.suppressed);
@@ -684,12 +719,9 @@ export async function runInsertHoleTable(): Promise<void> {
 }
 
 /**
- * Inserts a Bill of Materials table. This app's Drawing documents reference exactly one
- * saved Part (`sourcePart` — see `DrawingSheetData`'s own doc comment on why there is no
- * assembly-level multi-part list to draw from yet), so the table is honestly a one-row BOM
- * for that single part rather than a fabricated multi-item list: part name from the source
- * document's own title, material from its "Material" reference feature's name if the user
- * has renamed it away from the default placeholder.
+ * Inserts a Bill of Materials: one line per distinct part of an assembly with how many times
+ * it is used, or a single line for a drawing of one part. Running it again refreshes the
+ * table already on the sheet, where it stands.
  */
 export async function runInsertBomTable(): Promise<void> {
   const { showToast } = useGeometryStore.getState();
@@ -706,18 +738,34 @@ export async function runInsertBomTable(): Promise<void> {
     const source = await readSourcePart(sourcePart, `Pick ${sourcePart.fileName} again to build the BOM`);
     if (!source || !isCurrent()) return;
 
-    const materialFeature = source.document.features.find((feature) => feature.kind === "material");
-    const material =
-      materialFeature && materialFeature.name !== "Material <not specified>" ? materialFeature.name : "—";
+    const { document, label, meshOf } = source;
+    const lines: BomLine[] = document.assembly
+      ? billOfMaterials(document.assembly.components, (id) => {
+          const mesh = meshOf?.(id);
+          return (mesh && partOf(mesh)?.material) ?? null;
+        })
+      : [{ partName: document.name || label, material: materialOf(document), quantity: 1 }];
+    if (lines.length === 0) {
+      showToast(`${label} has no components to list`, 4000);
+      return;
+    }
 
     const rows: string[][] = [
       ["ITEM", "PART NAME", "MATERIAL", "QTY"],
-      ["1", source.document.name || source.label, material, "1"],
+      ...lines.map(({ partName, material, quantity }, index) => [`${index + 1}`, partName, material ?? "—", `${quantity}`]),
     ];
+    const unread = document.assembly && meshOf ? placeParts(document.assembly, meshOf).missing : [];
+    const note = unread.length > 0 ? ` — materials of ${unread.join(", ")} unknown, their files can't be read` : "";
 
-    const { x, y } = tablePlacement(sheet);
-    useDocumentStore.getState().addDrawingTable({ kind: "bom", title: "BILL OF MATERIALS", x, y, rows });
-    showToast("BOM table inserted");
+    const existing = sheet.tables?.find((table) => table.kind === "bom");
+    if (existing) {
+      useDocumentStore.getState().updateDrawingTable(existing.id, { rows });
+      showToast(`BOM table updated${note}`, note ? 7000 : undefined);
+    } else {
+      const { x, y } = tablePlacement(sheet);
+      useDocumentStore.getState().addDrawingTable({ kind: "bom", title: "BILL OF MATERIALS", x, y, rows });
+      showToast(`BOM table inserted${note}`, note ? 7000 : undefined);
+    }
   } catch (error) {
     showToast(`BOM Table failed: ${error instanceof Error ? error.message : "unknown error"}`, 6000);
   }

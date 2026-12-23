@@ -1,3 +1,5 @@
+import { placeParts, type PlacedPart } from "@/assembly/parts";
+import { exportAssembly } from "@/kernel/assemblyShape";
 import {
   EXPORT_EXTENSIONS,
   NoGeometryError,
@@ -10,6 +12,9 @@ import { useDocumentStore } from "@/state/documentStore";
 import { useGeometryStore } from "@/state/geometryStore";
 import { useSketchStore } from "@/state/sketchStore";
 import { useWorkspaceStore } from "@/state/workspaceStore";
+import type { AssemblyData } from "@/types/document";
+
+import { activeMeshOf } from "./mateCommands";
 
 /**
  * Interchange commands.
@@ -21,6 +26,16 @@ import { useWorkspaceStore } from "@/state/workspaceStore";
  * x.step" within a couple hundred milliseconds.
  */
 
+/** Everything in the active assembly. A file that silently lacked a part would be worse than
+ * none, so any component without geometry stops the export. */
+function activeParts(assembly: AssemblyData): PlacedPart[] {
+  const { parts, missing } = placeParts(assembly, activeMeshOf());
+  if (missing.length > 0) {
+    throw new Error(`${missing.join(", ")} not loaded. Relink the part file, or suppress the component to leave it out`);
+  }
+  return parts;
+}
+
 export async function runExport(format: ExportFormat): Promise<void> {
   const { showToast } = useGeometryStore.getState();
   const { document } = useDocumentStore.getState();
@@ -28,7 +43,9 @@ export async function runExport(format: ExportFormat): Promise<void> {
   const { name } = document;
 
   try {
-    const blob = await exportModel(format, document, sketches);
+    const blob = document.assembly
+      ? await exportAssembly(format, name, activeParts(document.assembly))
+      : await exportModel(format, document, sketches);
     const extension = EXPORT_EXTENSIONS[format];
 
     const saved = await saveBlob(blob, `${name}.${extension}`, [extension]);
@@ -38,7 +55,9 @@ export async function runExport(format: ExportFormat): Promise<void> {
   } catch (error) {
     showToast(
       error instanceof NoGeometryError
-        ? "Nothing to export yet — build a feature first"
+        ? document.assembly
+          ? "Nothing to export yet — insert a component first"
+          : "Nothing to export yet — build a feature first"
         : `Export failed: ${error instanceof Error ? error.message : "unknown error"}`,
       6000,
     );

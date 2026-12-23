@@ -791,6 +791,7 @@ export interface DrawingSourceStamp {
 }
 
 export interface DrawingSheetData {
+  /** The Part or Assembly file the views show. */
   sourcePart: { fileName: string; path: string | null } | null;
   /**
    * Stamped when `sourcePart`'s views were last projected — see `DrawingSourceStamp`'s
