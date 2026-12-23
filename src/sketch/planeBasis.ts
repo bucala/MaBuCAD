@@ -48,9 +48,8 @@ export function planeBasis(planeId: string): PlaneBasis {
  * along its base plane's normal (its base being `parents[0]`: a default plane or another
  * reference plane, so offsets chain), optionally `flipped` to face the other way — which is
  * how a plane made flush with a downward-facing face still has its sketch normal pointing
- * out of the material. A plane made on a face that is not parallel to any default plane
- * stores its frame directly (`parameters.frame`) instead, since there is no persistent face
- * naming to re-derive it from on rebuild.
+ * out of the material. A plane made on a model face stores its frame directly
+ * (`parameters.frame`) instead; `kernel/rebuild.ts` moves that frame along with the face.
  */
 export interface PlaneFrame {
   quaternion: Quaternion;

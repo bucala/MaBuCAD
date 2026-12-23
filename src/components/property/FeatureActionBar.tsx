@@ -35,14 +35,14 @@ export function FeatureActionBar({
   const endFeatureEdit = useDocumentStore((state) => state.endFeatureEdit);
   const toggleSuppressed = useDocumentStore((state) => state.toggleSuppressed);
   const deleteFeature = useDocumentStore((state) => state.deleteFeature);
-  const setEdgePickMode = useViewportStore((state) => state.setEdgePickMode);
+  const setPicking = useViewportStore((state) => state.setPicking);
   const setHolePlacementActive = useViewportStore((state) => state.setHolePlacementActive);
 
   const isEditing = featureEdit?.featureId === feature.id;
 
   const end = (outcome: "commit" | "cancel") => {
     onBeforeEnd?.();
-    setEdgePickMode(null);
+    setPicking(null);
     setHolePlacementActive(false);
     endFeatureEdit(outcome);
   };
@@ -88,7 +88,7 @@ export function FeatureActionBar({
         title={t("feature.delete", "Delete")}
         onClick={() => {
           onBeforeEnd?.();
-          setEdgePickMode(null);
+          setPicking(null);
           setHolePlacementActive(false);
           deleteFeature(feature.id);
         }}

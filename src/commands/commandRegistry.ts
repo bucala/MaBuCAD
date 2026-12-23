@@ -2,7 +2,9 @@ import type { Vector3 } from "three";
 
 import type { Feature, FeatureKind } from "@/types/document";
 import type { GeometricConstraintKind } from "@/sketch/types";
-import { facePlaneFromMesh, facePlaneSpec, findMatchingPlane, type FacePlane } from "@/sketch/facePlane";
+import { facePlaneFromMesh, facePlaneSpec, findMatchingPlane, followingPlaneSpec, type FacePlane } from "@/sketch/facePlane";
+import { edgeRefFromMesh, faceRefFromMesh } from "@/topology/meshRefs";
+import type { TopoRef } from "@/topology/topoRef";
 import { isSketchablePlane, worldToSketch } from "@/sketch/planeBasis";
 import { selectComponentNow, selectedComponentIdNow } from "@/state/assemblyStore";
 import { DEFAULT_PLANE_IDS, useDocumentStore } from "@/state/documentStore";
@@ -24,24 +26,32 @@ import {
 import { runExport, runImport } from "./interchange";
 
 /**
- * The reference plane lying flush on a model face, reusing one that is already there or
- * creating it (`sketch/facePlane.ts` decides whether it is a parametric offset of a default
- * plane or a frozen frame). Returns its feature id.
+ * The reference plane lying flush on a model face, reusing one that already follows a face
+ * there or creating it. Returns its feature id.
  */
-function planeOnFace(face: FacePlane): string {
+function planeOnFace(face: PickedFlatFace): string {
   const documentState = useDocumentStore.getState();
-  const spec = facePlaneSpec(face);
-  const existing = findMatchingPlane(documentState.document.features, spec);
+  const spec = face.ref ? followingPlaneSpec(face, face.ref) : facePlaneSpec(face);
+  const existing = findMatchingPlane(
+    documentState.document.features.filter((feature) => !face.ref || feature.parameters.faceRef),
+    spec,
+  );
   if (existing) return existing;
   return documentState.addFeature("reference-plane", spec.parameters, spec.parents);
 }
 
+interface PickedFlatFace extends FacePlane {
+  /** What lets a plane follow the face through later edits. */
+  ref: TopoRef | null;
+}
+
 /** The selected planar face of the current part body ("Face" selection filter), if any. */
-function selectedFacePlane(): FacePlane | null {
+function selectedFacePlane(): PickedFlatFace | null {
   const faceId = useViewportStore.getState().selectedFaceId;
   const mesh = useGeometryStore.getState().mesh;
   if (faceId === null || !mesh) return null;
-  return facePlaneFromMesh(mesh, faceId);
+  const plane = facePlaneFromMesh(mesh, faceId);
+  return plane && { ...plane, ref: faceRefFromMesh(mesh, faceId) };
 }
 
 /** Whether a sketch lies on a plane made flush with a model face, so a new blind cut on it
@@ -220,7 +230,10 @@ export function placeHoleAtPick(worldPoint: Vector3, worldNormal: Vector3, faceI
     return false;
   }
 
-  const face: FacePlane = facePlane ?? { point: worldPoint.clone(), normal: worldNormal.clone().normalize() };
+  const face: PickedFlatFace = {
+    ...(facePlane ?? { point: worldPoint.clone(), normal: worldNormal.clone().normalize() }),
+    ref: mesh && faceId != null ? faceRefFromMesh(mesh, faceId) : null,
+  };
   const planeId = planeOnFace(face);
   const { x, y } = worldToSketch(planeId, worldPoint, useDocumentStore.getState().document.features);
 
@@ -369,8 +382,9 @@ function addReferencePlane() {
     // Offset from a picked flat face: a plane flush with it, then the usual 10 mm out.
     const face = selectedFacePlane();
     if (face) {
-      const spec = facePlaneSpec(face);
-      const distance = (spec.parameters.distance ?? 0) + (spec.parameters.flipped ? -10 : 10);
+      const spec = face.ref ? followingPlaneSpec(face, face.ref, 10) : facePlaneSpec(face);
+      const flat = spec.parameters.distance ?? 0;
+      const distance = face.ref ? flat : flat + (spec.parameters.flipped ? -10 : 10);
       documentState.addFeature("reference-plane", { ...spec.parameters, distance, fromFace: false }, spec.parents);
       return;
     }
@@ -560,7 +574,7 @@ const DIRECT_COMMANDS: Record<string, () => void> = {
       `inspect.${tool}`,
       () => {
         useViewportStore.getState().setHolePlacementActive(false);
-        useViewportStore.getState().setEdgePickMode(null);
+        useViewportStore.getState().setPicking(null);
         useInspectStore.getState().openTool(tool);
       },
     ]),
@@ -633,17 +647,19 @@ export function runCommand(commandId: string): boolean {
 
   const kind = FEATURE_COMMANDS[commandId];
   if (kind) {
-    // Fillet/Chamfer act on picked edges, not "the whole body" — unlike Shell/Draft (which
-    // really are whole-body by nature), rounding/bevelling literally every edge the instant
-    // the ribbon button is clicked is rarely what anyone wants. So these two start with an
-    // explicit empty pick + `edgesPending` (a pure pass-through until the first edge is
-    // picked — see `FeatureParameters.edgesPending`'s own doc comment) and drop straight
-    // into edge-pick mode, rather than the default catalog radius/distance immediately
-    // applying to every edge the way Shell/Draft's own whole-body parameters still do.
-    const parameters = kind === "fillet" || kind === "chamfer" ? { edgePoints: [], edgesPending: true } : undefined;
-    const id = useDocumentStore.getState().addFeature(kind, parameters);
+    // A Fillet/Chamfer starts on the edge already selected in the viewport. Without one it
+    // waits for a pick (`edgesPending`) rather than rounding every edge at once. A Shell or
+    // Draft likewise starts on the selected face, or else on the faces along its axis.
+    const { selectedEdgeGroupId, selectedFaceId, setPicking } = useViewportStore.getState();
+    const mesh = useGeometryStore.getState().mesh;
+    const addFeature = useDocumentStore.getState().addFeature;
     if (kind === "fillet" || kind === "chamfer") {
-      useViewportStore.getState().setEdgePickMode(id);
+      const edge = mesh && selectedEdgeGroupId !== null ? edgeRefFromMesh(mesh, selectedEdgeGroupId) : null;
+      setPicking(addFeature(kind, edge ? { edgeRefs: [edge] } : { edgeRefs: [], edgesPending: true }));
+    } else {
+      const face = mesh && selectedFaceId !== null ? faceRefFromMesh(mesh, selectedFaceId) : null;
+      const takesFace = kind === "shell" || kind === "draft";
+      addFeature(kind, takesFace && face ? { faceRefs: [face] } : undefined);
     }
     return true;
   }

@@ -199,6 +199,9 @@ interface DocumentStore {
    * edits out of the capped undo history within a few rebuilds.
    */
   setSensorStatus: (id: string, status: Sensor["lastStatus"]) => void;
+  /** Records where a rebuild found the reference planes that follow a face. Like a sensor's
+   * status this is a consequence of an edit, not one of its own, so it takes no undo step. */
+  setPlaneFrames: (frames: Record<string, NonNullable<FeatureParameters["frame"]>>) => void;
 
   setRollbackIndex: (index: number) => void;
   rollbackToBefore: (id: string) => void;
@@ -665,6 +668,17 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
         sensor.id === id ? { ...sensor, lastStatus: status } : sensor,
       );
       set({ document: { ...document, sensors } });
+    },
+
+    setPlaneFrames: (frames) => {
+      const { document } = get();
+      const features = document.features.map((feature) => {
+        const frame = frames[feature.id];
+        return frame && feature.parameters.faceRef
+          ? { ...feature, parameters: { ...feature.parameters, frame } }
+          : feature;
+      });
+      set({ document: { ...document, features } });
     },
 
     setRollbackIndex: (index) => {

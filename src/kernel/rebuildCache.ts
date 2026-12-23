@@ -1,5 +1,7 @@
 import type { Sketch } from "@/sketch/types";
-import type { Feature } from "@/types/document";
+import type { Feature, FeatureParameters } from "@/types/document";
+
+export type StoredFrame = NonNullable<FeatureParameters["frame"]>;
 
 /**
  * Content-addressed prefix cache for `kernel/rebuild.ts`'s parametric replay.
@@ -53,6 +55,8 @@ export interface RebuildCheckpoint<TSolid = unknown> {
   current: TSolid | null;
   /** Per-feature solids as of the end of the prefix, keyed by feature id. */
   featureSolids: ReadonlyMap<string, { solid: TSolid; operation: BooleanOperation }>;
+  /** Where reference planes that follow a face ended up, keyed by feature id. */
+  planeFrames?: ReadonlyMap<string, StoredFrame>;
 }
 
 /** Checkpoints kept per history — one per evaluated feature, so this caps both the
@@ -106,6 +110,8 @@ export function segmentHash(
     // placement is part of what this feature reads, not just the plane's id.
     if (planeKey) segment += `@${planeKey(sketch.planeId)}`;
   }
+  // Same for a mirror across a reference plane, which names the plane in a parameter.
+  if (planeKey && feature.parameters?.planeId) segment += `@${planeKey(feature.parameters.planeId)}`;
   return contentHash(segment);
 }
 

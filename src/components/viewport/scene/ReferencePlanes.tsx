@@ -84,7 +84,7 @@ export function ReferencePlanes() {
       // the moment of the (rare) miss is needed, not a re-render of this whole plane group on
       // every edge-pick toggle.
       onPointerMissed={(event) => {
-        if (useViewportStore.getState().edgePickModeFeatureId) return;
+        if (useViewportStore.getState().pickingFeatureId) return;
         if (isPick({ nativeEvent: event })) {
           onSelect(null);
         }

@@ -5,7 +5,6 @@ import {
   drawPointsInterpolation,
   drawRectangle,
   EdgeFinder,
-  FaceFinder,
   genericSweep,
   makeVertex,
   measureDistanceBetween,
@@ -13,17 +12,19 @@ import {
   Plane,
   Vector,
 } from "replicad";
-import type { AnyShape, Drawing, Edge } from "replicad";
+import type { AnyShape, Drawing, Edge, Face } from "replicad";
 import { Vector3 } from "three";
 
+import { frameOnFace } from "@/sketch/facePlane";
 import { planeFrame, sketchToWorld, type PlaneFeature } from "@/sketch/planeBasis";
 import { pointById } from "@/sketch/sketchModel";
 import type { LineEntity, PointEntity, Sketch, SplineEntity } from "@/sketch/types";
-import type { EndCondition, Feature } from "@/types/document";
+import { isNamed, pickedEdgeRefs, type TopoRef } from "@/topology/topoRef";
+import type { EndCondition, Feature, FeatureParameters } from "@/types/document";
 
 import { getImportedShape } from "./importedShapes";
 import { initKernel } from "./occ";
-import { profileRegionGroups, type CircleLoop, type Loop, type ProfileRegions } from "./profile";
+import { profileRegionGroups, regionEdges, type CircleLoop, type Loop, type ProfileRegions } from "./profile";
 import {
   MAX_CHECKPOINTS,
   longestReusablePrefix,
@@ -31,7 +32,27 @@ import {
   prefixKeys,
   type BooleanOperation,
   type RebuildCheckpoint,
+  type StoredFrame,
 } from "./rebuildCache";
+import {
+  blendEdges,
+  combine,
+  draftFaces,
+  edgeAxis,
+  edgeLabel,
+  faceAxis,
+  faceLabel,
+  nameCopy,
+  nameFaces,
+  nameRevolved,
+  nameSwept,
+  resolveEdge,
+  resolveFace,
+  shellSolid,
+  topologyOf,
+  type AxisLine,
+  type ProfileEdge,
+} from "./topology";
 
 /**
  * One kernel Face's triangle range within `MeshData.indices`, in index-buffer units (i.e.
@@ -46,6 +67,13 @@ export interface FaceGroup {
   start: number;
   count: number;
   id: number;
+  /** replicad's surface type, e.g. "PLANE" or "CYLINDRE". */
+  type?: string;
+  /** What a `TopoRef` to this face stores — see `topology/topoRef.ts`. */
+  names?: string[][];
+  near?: string[];
+  /** A flat face's outward normal, or a round face's axis. */
+  axis?: AxisLine;
 }
 
 /** One kernel Edge's own slice of `MeshData.edges`, in vertex-pair units (i.e.
@@ -57,6 +85,12 @@ export interface EdgeGroup {
   start: number;
   count: number;
   id: number;
+  /** replicad's curve type, e.g. "LINE" or "CIRCLE". */
+  type?: string;
+  names?: string[][];
+  near?: string[];
+  /** A straight edge's line, or a circular edge's axis. */
+  axis?: AxisLine;
 }
 
 /** Triangulated result handed to three.js, already in world space (every feature is built
@@ -85,6 +119,8 @@ export interface RebuildResult {
   mesh: MeshData | null;
   /** Feature id -> message, for the error badges in the tree. */
   errors: Record<string, string>;
+  /** New placement of each reference plane whose face has moved since it was last stored. */
+  planeFrames?: Record<string, StoredFrame>;
 }
 
 /** Anything replicad hands back that can be extruded, cut and meshed. */
@@ -238,11 +274,11 @@ function resolveExtent(
   if (endCondition === "up-to-surface") {
     const target = feature.parameters.upToFace;
     if (!target) throw new Error("Select a flat face to end on (Up To Surface)");
-    const face = body && findPickedFace(body, target);
+    const face = body && findEndFace(body, target);
     if (!face) throw new Error("The face this feature ends on no longer exists — select it again");
     const origin = toVector3(plane.origin);
     const reach = Math.max(...boundsCorners(body).map((corner) => corner.distanceTo(origin)));
-    return { kind: "face", point: new Vector3(...target.point), normal: face.normal, reach };
+    return { kind: "face", point: face.point, normal: face.normal, reach };
   }
 
   if (endCondition === "through-all" && body) {
@@ -263,40 +299,84 @@ function resolveExtent(
   return { kind: "span", from: Math.min(offset, offset + distance), to: Math.max(offset, offset + distance) };
 }
 
-/** The flat face of `body` that carries a picked point and still faces the same way. */
-function findPickedFace(
+/** The plane of the flat face a feature ends on: by name, or for a face picked before names
+ * existed, the one that still carries the picked point and faces the same way. */
+function findEndFace(
   body: Solid,
-  target: { point: [number, number, number]; normal: [number, number, number] },
-): { normal: Vector3 } | null {
-  const wanted = new Vector3(...target.normal).normalize();
+  target: NonNullable<FeatureParameters["upToFace"]>,
+): { point: Vector3; normal: Vector3 } | null {
+  if ("names" in target && isNamed(target)) {
+    const face = resolveFace(body, target);
+    return face && flatFacePlane(face);
+  }
+  const direction = "normal" in target ? target.normal : target.direction;
+  if (!direction) return null;
+  const wanted = new Vector3(...direction).normalize();
   const vertex = makeVertex(target.point);
   for (const face of body.faces) {
     if (face.geomType !== "PLANE") continue;
     const normal = toVector3(face.normalAt()).normalize();
     if (normal.dot(wanted) < 1 - 1e-6) continue;
-    if (measureDistanceBetween(vertex as never, face as never) <= FACE_PICK_TOLERANCE) return { normal };
+    if (measureDistanceBetween(vertex as never, face as never) <= FACE_PICK_TOLERANCE) {
+      return { point: new Vector3(...target.point), normal };
+    }
   }
   return null;
+}
+
+function flatFacePlane(face: Face): { point: Vector3; normal: Vector3 } {
+  const axis = face.geomType === "PLANE" ? faceAxis(face) : null;
+  if (!axis) throw new Error("The selected face is no longer flat — select a flat face");
+  return { point: new Vector3(...axis.point), normal: new Vector3(...axis.direction).normalize() };
 }
 
 /** How far (mm) a picked face may sit from the stored point and still be the same face —
  * only tessellation noise, so a feature never quietly ends on a face that has moved. */
 const FACE_PICK_TOLERANCE = 1e-3;
 
-/** Extrudes a profile (minus its holes) over `extent`. */
-function extrudeProfile(outer: Drawing, inner: Drawing[], plane: Plane, extent: Extent): Solid {
-  if (extent.kind === "face") return extrudeUpToFace(outer, inner, plane, extent);
-  return extrudeSpan(outer, inner, plane, extent.from, extent.to);
+/** A closed 2D outline to extrude, with the entities it was drawn from so the faces they
+ * sweep can be named after them. */
+interface Profile {
+  drawing: Drawing;
+  edges: { id: string; points: { x: number; y: number }[] }[];
 }
 
-function extrudeSpan(outer: Drawing, inner: Drawing[], plane: Plane, from: number, to: number): Solid {
-  const prism = (drawing: Drawing, start: number, end: number) =>
-    drawing.sketchOnPlane(offsetPlane(plane, start)).extrude(end - start) as Solid;
+const profileOf = (region: Loop | CircleLoop): Profile => ({ drawing: drawRegion(region), edges: regionEdges(region) });
+
+/** A profile's entities where `plane` puts them in the world. */
+const placeEdges = (edges: Profile["edges"], plane: Plane): ProfileEdge[] =>
+  edges.map(({ id, points }) => ({
+    id,
+    points: points.map(({ x, y }) => new Vector3(...planePointToWorld(plane, x, y))),
+  }));
+
+const basePlaneOf = (plane: Plane) => ({ origin: toVector3(plane.origin), normal: toVector3(plane.zDir) });
+
+/** Extrudes a profile (minus its holes) over `extent`. Its faces are named under `name`. */
+function extrudeProfile(outer: Profile, inner: Profile[], plane: Plane, extent: Extent, name: string): Solid {
+  if (extent.kind === "face") return extrudeUpToFace(outer, inner, plane, extent, name);
+  return extrudeSpan(outer, inner, plane, extent.from, extent.to, name);
+}
+
+function extrudeSpan(
+  outer: Profile,
+  inner: Profile[],
+  plane: Plane,
+  from: number,
+  to: number,
+  name: string,
+): Solid {
+  const prism = (profile: Profile, low: number, high: number) => {
+    const solid = profile.drawing.sketchOnPlane(offsetPlane(plane, low)).extrude(high - low) as Solid;
+    // The start is the end nearer the sketch, so it stays the start when reversed.
+    const base = offsetPlane(plane, Math.abs(low) <= Math.abs(high) ? low : high);
+    return nameSwept(solid, name, basePlaneOf(base), placeEdges(profile.edges, base));
+  };
 
   let solid = prism(outer, from, to);
   // Inner regions become through holes, cut a little past both ends.
   const margin = Math.max(1, (to - from) * 0.01);
-  for (const hole of inner) solid = asBoolean(solid).cut(prism(hole, from - margin, to + margin));
+  for (const hole of inner) solid = combine(solid, prism(hole, from - margin, to + margin), "cut");
   return solid;
 }
 
@@ -306,16 +386,17 @@ function extrudeSpan(outer: Drawing, inner: Drawing[], plane: Plane, from: numbe
  * and everything beyond its plane is trimmed off.
  */
 function extrudeUpToFace(
-  outer: Drawing,
-  inner: Drawing[],
+  outer: Profile,
+  inner: Profile[],
   plane: Plane,
   { point, normal, reach }: Extract<Extent, { kind: "face" }>,
+  name: string,
 ): Solid {
   const slope = toVector3(plane.zDir).dot(normal);
   if (Math.abs(slope) < 1e-6) throw new Error("The selected face is parallel to the extrude direction");
 
   // Height of the target plane above each corner of the profile's bounding rectangle.
-  const [[minX, minY], [maxX, maxY]] = outer.boundingBox.bounds;
+  const [[minX, minY], [maxX, maxY]] = outer.drawing.boundingBox.bounds;
   const heights = [
     [minX, minY],
     [maxX, minY],
@@ -331,11 +412,11 @@ function extrudeUpToFace(
   const forward = lowest > 0;
   if (highest - lowest < 1e-6) {
     const height = heights[0]!;
-    return extrudeSpan(outer, inner, plane, Math.min(0, height), Math.max(0, height));
+    return extrudeSpan(outer, inner, plane, Math.min(0, height), Math.max(0, height), name);
   }
 
   const past = forward ? highest + 1 : lowest - 1;
-  const prism = extrudeSpan(outer, inner, plane, Math.min(0, past), Math.max(0, past));
+  const prism = extrudeSpan(outer, inner, plane, Math.min(0, past), Math.max(0, past), name);
   // A block on the target plane covering everything on its far side from the sketch.
   const away = normal.clone().multiplyScalar(Math.sign(slope) * (forward ? 1 : -1));
   const across = perpendicularTo(away);
@@ -343,7 +424,7 @@ function extrudeUpToFace(
   const beyond = drawRectangle(size, size)
     .sketchOnPlane(new Plane([point.x, point.y, point.z], [across.x, across.y, across.z], [away.x, away.y, away.z]))
     .extrude(size) as Solid;
-  return asBoolean(prism).cut(beyond);
+  return combine(prism, nameFaces(beyond, () => `${name}:end`), "cut");
 }
 
 interface RevolveAxis {
@@ -412,22 +493,25 @@ function buildRevolveSolid(sketch: Sketch, feature: Feature): Solid | null {
   // cuts its own holes independently, then the whole set fuses into the one body a revolve
   // feature produces — the multi-body counterpart of the single-group loop just below.
   let combined: Solid | null = null;
-  for (const regions of groups) {
-    let solid = drawRegion(regions.outer)
+  const revolve = (region: Loop | CircleLoop): Solid => {
+    const profile = profileOf(region);
+    const solid = profile.drawing
       .sketchOnPlane(plane)
       .revolve(axis.direction, { origin: axis.origin, angle }) as Solid;
-
+    return nameRevolved(
+      solid,
+      feature.id,
+      { origin: new Vector3(...axis.origin), direction: new Vector3(...axis.direction) },
+      placeEdges(profile.edges, plane),
+    );
+  };
+  for (const regions of groups) {
+    let solid = revolve(regions.outer);
     // Outer and inner regions sweep the identical axis/angle, so subtracting the swept hole
     // from the swept body is exact — unlike extrude's inner-hole handling, no offset or
     // over-length trick is needed to guarantee the cut fully passes through.
-    for (const inner of regions.inner) {
-      const tool = drawRegion(inner)
-        .sketchOnPlane(plane)
-        .revolve(axis.direction, { origin: axis.origin, angle }) as Solid;
-      solid = (solid as unknown as { cut: (other: Solid) => Solid }).cut(tool);
-    }
-
-    combined = combined ? asBoolean(combined).fuse(solid) : solid;
+    for (const inner of regions.inner) solid = combine(solid, revolve(inner), "cut");
+    combined = combined ? combine(combined, solid, "join") : solid;
   }
 
   return combined;
@@ -451,12 +535,8 @@ function asTransformable(solid: Solid) {
     clone: () => Solid;
     translate: (vector: [number, number, number]) => Solid;
     rotate: (angle: number, position: [number, number, number], direction: [number, number, number]) => Solid;
-    mirror: (plane: "XY" | "YZ" | "XZ", origin?: [number, number, number]) => Solid;
+    mirror: (plane: "XY" | "YZ" | "XZ" | Plane, origin?: [number, number, number]) => Solid;
   };
-}
-
-function asBoolean(solid: Solid) {
-  return solid as unknown as { fuse: (other: Solid) => Solid; cut: (other: Solid) => Solid };
 }
 
 /**
@@ -470,6 +550,7 @@ function asBoolean(solid: Solid) {
  */
 function buildCopies(
   source: Solid,
+  feature: Feature,
   count: number,
   transformAt: (index: number, copy: Solid) => Solid,
 ): Solid | null {
@@ -477,18 +558,34 @@ function buildCopies(
   let copies: Solid | null = null;
 
   for (let index = 1; index < instances; index += 1) {
-    const copy = transformAt(index, asTransformable(source).clone());
-    copies = copies ? asBoolean(copies).fuse(copy) : copy;
+    const copy = nameCopy(
+      transformAt(index, asTransformable(source).clone()),
+      source,
+      (name) => `${feature.id}/${index}:${name}`,
+    );
+    copies = copies ? combine(copies, copy, "join") : copy;
   }
 
   return copies;
 }
 
-function buildLinearPatternSolid(source: Solid, feature: Feature): Solid | null {
-  const direction = AXIS_VECTORS[feature.parameters.axis ?? "x"];
-  const spacing = feature.parameters.distance ?? 20;
+/** The line a picked edge or face stands for, pointing the way it did when picked. */
+function resolveAxis(body: Solid, ref: TopoRef): AxisLine {
+  const found = ref.kind === "face" ? resolveFace(body, ref) : resolveEdge(body, ref);
+  if (!found) throw new Error(`The selected ${ref.kind} no longer exists — select it again`);
+  const axis = ref.kind === "face" ? faceAxis(found as Face) : edgeAxis(found as Edge);
+  if (!axis) throw new Error(`The selected ${ref.kind} no longer has a direction — select another`);
+  const reversed = ref.direction && new Vector3(...ref.direction).dot(new Vector3(...axis.direction)) < 0;
+  if (!reversed) return axis;
+  return { point: axis.point, direction: axis.direction.map((value) => -value) as [number, number, number] };
+}
 
-  return buildCopies(source, feature.parameters.count ?? 1, (index, copy) =>
+function buildLinearPatternSolid(source: Solid, feature: Feature, body: Solid): Solid | null {
+  const { axisRef } = feature.parameters;
+  const direction = axisRef ? resolveAxis(body, axisRef).direction : AXIS_VECTORS[feature.parameters.axis ?? "x"];
+  const spacing = (feature.parameters.distance ?? 20) * (feature.parameters.reversed ? -1 : 1);
+
+  return buildCopies(source, feature, feature.parameters.count ?? 1, (index, copy) =>
     asTransformable(copy).translate([
       direction[0] * spacing * index,
       direction[1] * spacing * index,
@@ -509,20 +606,37 @@ function circularPatternPivot(source: Solid, feature: Feature): [number, number,
   return feature.parameters.patternCentre ?? source.boundingBox.center;
 }
 
-function buildCircularPatternSolid(source: Solid, feature: Feature): Solid | null {
-  const direction = AXIS_VECTORS[feature.parameters.axis ?? "z"];
+function buildCircularPatternSolid(source: Solid, feature: Feature, body: Solid): Solid | null {
+  const { axisRef } = feature.parameters;
+  const { point, direction } = axisRef
+    ? resolveAxis(body, axisRef)
+    : { point: circularPatternPivot(source, feature), direction: AXIS_VECTORS[feature.parameters.axis ?? "z"] };
   const count = Math.max(1, Math.round(feature.parameters.count ?? 1));
   const step = (feature.parameters.angle ?? 360) / count;
-  const pivot = circularPatternPivot(source, feature);
 
-  return buildCopies(source, count, (index, copy) =>
-    asTransformable(copy).rotate(step * index, pivot, direction),
+  return buildCopies(source, feature, count, (index, copy) =>
+    asTransformable(copy).rotate(step * index, point, direction),
   );
 }
 
-function buildMirrorSolid(source: Solid, feature: Feature): Solid {
-  const plane = MIRROR_PLANES[feature.parameters.axis ?? "x"];
-  return asTransformable(asTransformable(source).clone()).mirror(plane, [0, 0, 0]);
+/** Reflects across a picked flat face, a reference plane, or a world plane, in that order. */
+function buildMirrorSolid(source: Solid, feature: Feature, body: Solid): Solid {
+  const { axisRef, planeId } = feature.parameters;
+  const copy = asTransformable(asTransformable(source).clone());
+  let mirrored: Solid;
+  if (axisRef) {
+    const { point, direction } = resolveAxis(body, axisRef);
+    const across = perpendicularTo(new Vector3(...direction));
+    mirrored = copy.mirror(new Plane(point, [across.x, across.y, across.z], direction));
+  } else if (planeId) {
+    if (!activePlaneFeatures.some((candidate) => candidate.id === planeId && candidate.kind === "reference-plane")) {
+      throw new Error("The plane this mirrors across no longer exists — select another");
+    }
+    mirrored = copy.mirror(replicadPlaneFor(planeId));
+  } else {
+    mirrored = copy.mirror(MIRROR_PLANES[feature.parameters.axis ?? "x"], [0, 0, 0]);
+  }
+  return nameCopy(mirrored, source, (name) => `${feature.id}/1:${name}`);
 }
 
 /**
@@ -572,107 +686,86 @@ export function nearestEdgeTo(solid: Solid, point: [number, number, number]): Ed
 }
 
 /**
- * Builds an edge filter from picked points — resolves each picked point to the single
- * nearest real edge on the rebuilt solid, not every edge within `EDGE_PICK_TOLERANCE` of
- * it. A plain `EdgeFinder.withinDistance` radius filter (the previous approach) keeps
- * *every* candidate inside that radius, and several short/adjacent edges routinely sit
- * within 0.75mm of a single point near a corner, a sharp bevel, or anywhere edges
- * converge tightly — so one click could resolve to two or more real edges, and the whole
- * neighbourhood got rounded/chamfered along with the one edge actually picked. Resolving
- * to the nearest candidate first (`nearestEdgeTo`), then filtering with `EdgeFinder.inList`
- * on that already-resolved set, makes exactly one real edge come out of exactly one click.
- * This is still a geometric proximity match rather than true persistent naming, which this
- * app's kernel has no way to provide — see `FeatureParameters.edgePoints`'s own note.
- * `undefined` means "every edge", replicad's own convention for a fillet/chamfer's
- * optional filter — returned only when nothing was picked. A pick that no longer matches an
- * edge throws: rounding fewer edges than asked for, or all of them, would be a silently
- * different part.
+ * The edges a Fillet or Chamfer applies to, or undefined for "every edge" — only when
+ * nothing was picked. A named pick is found by the faces it lies between, wherever they have
+ * moved to; a pick from an older document only has its position. One that is gone throws:
+ * rounding fewer edges than asked for, or all of them, would be a silently different part.
  */
-export function pickedEdgeFilter(
-  solid: Solid,
-  edgePoints: [number, number, number][] | undefined,
-): ((finder: EdgeFinder) => EdgeFinder) | undefined {
-  if (!edgePoints || edgePoints.length === 0) return undefined;
-  const resolved = edgePoints
-    .map((point) => nearestEdgeTo(solid, point))
+export function pickedEdges(solid: Solid, parameters: FeatureParameters): Edge[] | undefined {
+  const picks = pickedEdgeRefs(parameters);
+  if (picks.length === 0) return undefined;
+  const resolved = picks
+    .map((ref) => (isNamed(ref) ? resolveEdge(solid, ref) : nearestEdgeTo(solid, ref.point)))
     .filter((edge): edge is Edge => edge !== null);
-  const lost = edgePoints.length - resolved.length;
+  const lost = picks.length - resolved.length;
   if (lost > 0) {
     throw new Error(
-      `${lost} of ${edgePoints.length} selected edges no longer exist — clear the selection and pick the edges again`,
+      `${lost} of ${picks.length} selected edges no longer exist — clear the selection and pick the edges again`,
     );
   }
-  return (finder) => finder.inList(resolved);
+  return resolved;
 }
 
-/** True only in the brief window between a Fillet/Chamfer being created and the user
- * picking their first edge — see `FeatureParameters.edgesPending`'s own doc comment. */
-function isAwaitingFirstEdgePick(feature: Feature): boolean {
-  return !!feature.parameters.edgesPending && (feature.parameters.edgePoints?.length ?? 0) === 0;
+/** Rounds or bevels the picked edges. A freshly created feature still waiting for its first
+ * pick (`edgesPending`) leaves the body as it is. */
+function buildBlendedSolid(solid: Solid, feature: Feature, kind: "fillet" | "chamfer"): Solid {
+  if (feature.parameters.edgesPending && pickedEdgeRefs(feature.parameters).length === 0) return solid;
+  const size = kind === "fillet" ? (feature.parameters.radius ?? 2) : (feature.parameters.distance ?? 1);
+  return blendEdges(solid, kind, Math.max(size, 0.05), pickedEdges(solid, feature.parameters), feature.id);
 }
 
-/**
- * A fillet applies to every edge of the body once edges have actually been picked/confirmed
- * (or on a pre-existing feature that was always unselective); selecting edges in the
- * viewport (`viewportStore.ts`'s `edgePickModeFeatureId`) narrows it to just those, via
- * `pickedEdgeFilter`. A freshly-created feature still waiting on its first pick
- * (`isAwaitingFirstEdgePick`) is a pure pass-through instead — no edges rounded yet.
- */
-function buildFilletedSolid(solid: Solid, feature: Feature): Solid {
-  if (isAwaitingFirstEdgePick(feature)) return solid;
-  const radius = Math.max(feature.parameters.radius ?? 2, 0.05);
-  const target = solid as unknown as { fillet: (radiusConfig: number, filter?: (f: EdgeFinder) => EdgeFinder) => Solid };
-  return target.fillet(radius, pickedEdgeFilter(solid, feature.parameters.edgePoints));
+/** The faces a Shell opens or a Draft tilts, when they were picked. */
+function pickedFaces(solid: Solid, feature: Feature): Face[] | null {
+  const refs = feature.parameters.faceRefs ?? [];
+  if (refs.length === 0) return null;
+  const resolved = refs.map((ref) => resolveFace(solid, ref)).filter((face): face is Face => face !== null);
+  const lost = refs.length - resolved.length;
+  if (lost > 0) {
+    throw new Error(
+      `${lost} of ${refs.length} selected faces no longer exist — clear the selection and pick the faces again`,
+    );
+  }
+  return resolved;
 }
 
-/** A plain-number chamfer distance is symmetric; see `buildFilletedSolid`'s own note on
- * narrowing which edges it applies to via picked points, and on the pending-first-pick
- * pass-through. */
-function buildChamferedSolid(solid: Solid, feature: Feature): Solid {
-  if (isAwaitingFirstEdgePick(feature)) return solid;
-  const distance = Math.max(feature.parameters.distance ?? 1, 0.05);
-  const target = solid as unknown as {
-    chamfer: (radiusConfig: number, filter?: (f: EdgeFinder) => EdgeFinder) => Solid;
-  };
-  return target.chamfer(distance, pickedEdgeFilter(solid, feature.parameters.edgePoints));
+/** Cosine between a flat face's normal and a direction; 0 for a curved face. */
+function faceAlignment(face: Face, direction: Vector3): number {
+  return face.geomType === "PLANE" ? toVector3(face.normalAt()).normalize().dot(direction) : 0;
 }
 
-function facingDirection(axis: "x" | "y" | "z"): [number, number, number] {
-  return AXIS_VECTORS[axis];
-}
-
-/**
- * Shell and Draft both need to choose which face(s) of the body they act on, and — like a
- * pattern's direction or a reference axis's placement — there is no face-picking UI yet to
- * do that with. Both stand in with the same trick: act on whichever face(s) point exactly
- * along a chosen world axis (Draft takes the opposite side too, so both walls taper). For a simple extruded
- * block that resolves to exactly the face a real pick would most often land on anyway (the
- * top of an open box, the underside of a moulded shape); a body with several faces sharing
- * that orientation gets all of them shelled/drafted together, which is the honest limit of
- * this approach without real picking.
- */
+/** Hollows the body, opening the picked faces — or with none picked, those facing exactly
+ * along the feature's world axis. */
 function buildShelledSolid(solid: Solid, feature: Feature): Solid {
   const thickness = Math.max(feature.parameters.thickness ?? 2, 0.1);
-  const direction = facingDirection(feature.parameters.axis ?? "z");
-  const target = solid as unknown as {
-    shell: (thickness: number, finderFcn: (f: FaceFinder) => FaceFinder) => Solid;
-  };
-  // `atAngleWith` alone ignores the normal's sign and would open the opposite side as well.
-  return target.shell(thickness, (finder) =>
-    finder.atAngleWith(direction, 0).when(({ normal }) => !!normal && normal.dot(new Vector(direction)) > 0),
-  );
+  const direction = new Vector3(...AXIS_VECTORS[feature.parameters.axis ?? "z"]);
+  const open =
+    pickedFaces(solid, feature) ??
+    topologyOf(solid).faces.filter((face) => faceAlignment(face, direction) > 1 - 1e-9);
+  return shellSolid(solid, thickness, open, feature.id);
 }
 
+/** Tilts the picked faces — or with none picked, both walls square to the feature's world
+ * axis — about the neutral plane: a picked flat face, or the horizontal plane through the
+ * origin with Z as the pull direction. */
 function buildDraftedSolid(solid: Solid, feature: Feature): Solid {
-  const angle = feature.parameters.angle ?? 3;
-  const axis = feature.parameters.axis ?? "z";
-  // The pull direction is world Z, and a face square to the pull has no draft to give.
-  if (axis === "z") throw new Error("Faces pointing along Z can't be drafted (Z is the pull direction) — choose X or Y");
-  const direction = facingDirection(axis);
-  const target = solid as unknown as {
-    draft: (angle: number, faceFinder: (f: FaceFinder) => FaceFinder) => Solid;
-  };
-  return target.draft(angle, (finder) => finder.atAngleWith(direction, 0));
+  const { neutralFace } = feature.parameters;
+  let neutral = { point: new Vector3(), direction: new Vector3(0, 0, 1) };
+  if (neutralFace) {
+    const face = resolveFace(solid, neutralFace);
+    if (!face) throw new Error("The neutral face no longer exists — select it again");
+    const { point, normal } = flatFacePlane(face);
+    neutral = { point, direction: normal };
+  }
+
+  const direction = new Vector3(...AXIS_VECTORS[feature.parameters.axis ?? "x"]);
+  const faces =
+    pickedFaces(solid, feature) ??
+    topologyOf(solid).faces.filter((face) => Math.abs(faceAlignment(face, direction)) > 1 - 1e-9);
+  if (faces.length === 0) throw new Error("No face points along this axis — select the faces to draft");
+  if (faces.some((face) => Math.abs(faceAlignment(face, neutral.direction)) > 1 - 1e-6)) {
+    throw new Error("A face square to the pull direction can't be drafted — choose another face or axis");
+  }
+  return draftFaces(solid, feature.parameters.angle ?? 3, faces, neutral, feature.id);
 }
 
 function buildFeatureSolid(sketch: Sketch, feature: Feature, extentOn: (plane: Plane) => Extent): Solid | null {
@@ -688,8 +781,8 @@ function buildFeatureSolid(sketch: Sketch, feature: Feature, extentOn: (plane: P
   // "cutting" the other when they don't even overlap.
   let combined: Solid | null = null;
   for (const regions of groups) {
-    const solid = extrudeProfile(drawRegion(regions.outer), regions.inner.map(drawRegion), plane, extent);
-    combined = combined ? asBoolean(combined).fuse(solid) : solid;
+    const solid = extrudeProfile(profileOf(regions.outer), regions.inner.map(profileOf), plane, extent, feature.id);
+    combined = combined ? combine(combined, solid, "join") : solid;
   }
   return combined;
 }
@@ -724,14 +817,26 @@ function buildRibSolid(sketch: Sketch, feature: Feature, extentOn: (plane: Plane
   const perpX = (-dy / length) * halfThickness;
   const perpY = (dx / length) * halfThickness;
 
-  const wallProfile = draw([start.x + perpX, start.y + perpY])
-    .lineTo([end.x + perpX, end.y + perpY])
-    .lineTo([end.x - perpX, end.y - perpY])
-    .lineTo([start.x - perpX, start.y - perpY])
-    .close();
+  const corners = [
+    { x: start.x + perpX, y: start.y + perpY },
+    { x: end.x + perpX, y: end.y + perpY },
+    { x: end.x - perpX, y: end.y - perpY },
+    { x: start.x - perpX, y: start.y - perpY },
+  ] as const;
+  const wallProfile: Profile = {
+    drawing: draw([corners[0].x, corners[0].y])
+      .lineTo([corners[1].x, corners[1].y])
+      .lineTo([corners[2].x, corners[2].y])
+      .lineTo([corners[3].x, corners[3].y])
+      .close(),
+    edges: ["left", "far", "right", "near"].map((id, index) => ({
+      id,
+      points: [corners[index]!, corners[(index + 1) % 4]!],
+    })),
+  };
 
   const plane = replicadPlaneFor(sketch.planeId);
-  return extrudeProfile(wallProfile, [], plane, extentOn(plane));
+  return extrudeProfile(wallProfile, [], plane, extentOn(plane), feature.id);
 }
 
 /** Standard general-purpose twist-drill point angle (included), matching Autodesk Hole
@@ -808,6 +913,12 @@ function buildSeatTool(
   return drawCircle(seatRadius).translate(x, y).sketchOnPlane(plane).extrude(direction * depth) as Solid;
 }
 
+/** Radius of a hole tool's cylindrical face, measured from the hole's own centre line. */
+function cylinderRadius(face: Face, plane: Plane, centre: { x: number; y: number }): number {
+  const rim = toVector3(face.edges[0]!.pointAt(0)).sub(new Vector3(...planePointToWorld(plane, centre.x, centre.y)));
+  return rim.addScaledVector(toVector3(plane.zDir), -rim.dot(toVector3(plane.zDir))).length();
+}
+
 /**
  * Builds the union of one cylindrical cut per point placed in the hole's sketch — a Hole
  * Wizard feature always cuts (there is no join/intersect for it), and one feature can carry
@@ -823,8 +934,8 @@ function buildSeatTool(
 function buildHoleSolid(sketch: Sketch, feature: Feature, extentOn: (plane: Plane) => Extent): Solid | null {
   const points = sketch.entities
     .filter((entity): entity is PointEntity => entity.kind === "point")
-    .map((entity) => pointById(sketch, entity.at))
-    .filter((point): point is NonNullable<typeof point> => point !== undefined);
+    .map((entity) => ({ id: entity.id, at: pointById(sketch, entity.at) }))
+    .flatMap(({ id, at }) => (at ? [{ id, x: at.x, y: at.y }] : []));
   if (points.length === 0) return null;
 
   const radius = Math.max(feature.parameters.radius ?? 3, 0.05);
@@ -849,21 +960,40 @@ function buildHoleSolid(sketch: Sketch, feature: Feature, extentOn: (plane: Plan
 
   let solid: Solid | null = null;
   for (const point of points) {
-    let tool = extrudeProfile(drawCircle(radius).translate(point.x, point.y), [], plane, extent);
+    let tool = extrudeProfile(
+      { drawing: drawCircle(radius).translate(point.x, point.y), edges: [] },
+      [],
+      plane,
+      extent,
+      feature.id,
+    );
 
     if (addsDrillPoint && extent.kind === "span") {
       const cone = buildDrillPointCone(plane, point.x, point.y, radius, reversed ? extent.from : extent.to, cutDirection);
-      tool = asBoolean(tool).fuse(cone);
+      tool = combine(tool, cone, "join");
     }
 
     if (seatType !== "none") {
       const seatDiameter = feature.parameters.seatDiameter ?? radius * 2 * 1.8;
       const seatDepthOrAngle = feature.parameters.seatDepthOrAngle ?? (seatType === "countersink" ? 90 : radius);
       const seat = buildSeatTool(plane, point.x, point.y, radius, seatType, seatDiameter, seatDepthOrAngle, cutDirection);
-      tool = asBoolean(tool).fuse(seat);
+      tool = combine(tool, seat, "join");
     }
 
-    solid = solid ? asBoolean(solid).fuse(tool) : tool;
+    // Named by what each face is rather than by order, so adding a seat or changing a
+    // diameter leaves the names of the rest alone.
+    nameFaces(tool, (face) => {
+      const part =
+        face.geomType === "PLANE"
+          ? "flat"
+          : face.geomType === "CYLINDRE"
+            ? Math.abs(cylinderRadius(face, plane, point) - radius) < 1e-4
+              ? "wall"
+              : "seat"
+            : "cone";
+      return `${feature.id}:${point.id}:${part}`;
+    });
+    solid = solid ? combine(solid, tool, "join") : tool;
   }
 
   return solid;
@@ -905,11 +1035,12 @@ function buildLoftSolid(sketches: Sketch[], feature: Feature): Solid | null {
         samePlane ? offsetPlane(plane, spacing * index) : replicadPlaneFor(sketches[index]!.planeId),
       ),
     );
-    return (base as unknown as { loftWith: (others: unknown[]) => Solid }).loftWith(rest);
+    const solid = (base as unknown as { loftWith: (others: unknown[]) => Solid }).loftWith(rest);
+    return nameSwept(solid, feature.id, basePlaneOf(plane), placeEdges(regionEdges(regions[0]!), plane));
   };
 
   let solid = loft(profiles.map((profile) => profile.outer));
-  for (const holes of matchLoftHoles(profiles, sketches)) solid = asBoolean(solid).cut(loft(holes));
+  for (const holes of matchLoftHoles(profiles, sketches)) solid = combine(solid, loft(holes), "cut");
   return solid;
 }
 
@@ -1063,7 +1194,7 @@ function sweepPathPoints(pathSketch: Sketch): { x: number; y: number }[] | null 
  * `genericSweep`, replicad's lower-level pipe-sweep function, is used directly rather than
  * `Sketch.sweepSketch`, whose `(plane, origin)` callback did not honour the supplied plane.
  */
-function buildSweepSolid(profileSketch: Sketch, pathSketch: Sketch): Solid | null {
+function buildSweepSolid(profileSketch: Sketch, pathSketch: Sketch, name: string): Solid | null {
   const groups = profileRegionGroups(profileSketch);
   if (groups.length === 0) return null;
 
@@ -1108,39 +1239,26 @@ function buildSweepSolid(profileSketch: Sketch, pathSketch: Sketch): Solid | nul
   const wireOf = (drawing: Drawing, plane: Plane) =>
     (drawing.sketchOnPlane(plane) as unknown as { wire: unknown }).wire as never;
   const sweep = (region: Loop | CircleLoop): Solid =>
-    genericSweep(wireOf(drawRegion(region), profilePlane), wireOf(pathDrawing, pathPlane), {});
+    nameSwept(
+      genericSweep(wireOf(drawRegion(region), profilePlane), wireOf(pathDrawing, pathPlane), {}) as Solid,
+      name,
+      basePlaneOf(profilePlane),
+      placeEdges(regionEdges(region), profilePlane),
+    );
 
   let combined: Solid | null = null;
   for (const { outer, inner } of groups) {
     let solid = sweep(outer);
-    for (const hole of inner) solid = asBoolean(solid).cut(sweep(hole));
-    combined = combined ? asBoolean(combined).fuse(solid) : solid;
+    for (const hole of inner) solid = combine(solid, sweep(hole), "cut");
+    combined = combined ? combine(combined, solid, "join") : solid;
   }
   return combined;
 }
 
-/**
- * Combines `addition` into `base` with the given operation — `join`/`cut`/`intersect`
- * map straight onto replicad's own `fuse`/`cut`/`intersect`. A `null` base (nothing built
- * yet) always becomes `addition` outright regardless of operation, the same as the
- * pre-existing `current ? fuse(...) : solid` shortcut this replaces: the first feature in
- * a document has nothing to combine with yet, so it simply *is* the body.
- */
+/** Combines `addition` into the body. The first feature has nothing to combine with yet, so
+ * it simply *is* the body, whatever its operation. */
 function applyOperation(base: Solid | null, addition: Solid, operation: BooleanOperation): Solid {
-  if (!base) return addition;
-  const target = base as unknown as {
-    cut: (other: Solid) => Solid;
-    fuse: (other: Solid) => Solid;
-    intersect: (other: Solid) => Solid;
-  };
-  switch (operation) {
-    case "cut":
-      return target.cut(addition);
-    case "intersect":
-      return target.intersect(addition);
-    case "join":
-      return target.fuse(addition);
-  }
+  return base ? combine(base, addition, operation) : addition;
 }
 
 /**
@@ -1220,6 +1338,14 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
   // referencing an earlier feature can transform and re-combine just that feature's shape
   // rather than the whole cumulative body built up to that point.
   const featureSolids = new Map<string, { solid: Solid; operation: BooleanOperation }>();
+  // Reference planes that follow a face, where this replay has found them.
+  const planeFrames = new Map<string, StoredFrame>();
+  const placePlane = (id: string, frame: StoredFrame) => {
+    planeFrames.set(id, frame);
+    activePlaneFeatures = activePlaneFeatures.map((candidate) =>
+      candidate.id === id ? { ...candidate, parameters: { ...candidate.parameters, frame } } : candidate,
+    );
+  };
 
   // Resume from the longest cached prefix whose content still matches; `start` is the
   // first evaluated index that has to actually be replayed. A fresh process (or a
@@ -1233,6 +1359,7 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
     const resume = checkpoints[start - 1]!;
     current = resume.current;
     for (const [id, entry] of resume.featureSolids) featureSolids.set(id, { ...entry });
+    for (const [id, frame] of resume.planeFrames ?? []) placePlane(id, frame);
   }
 
   // The chain this rebuild leaves behind: the kept prefix, plus a fresh checkpoint for
@@ -1249,6 +1376,7 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
       key: keys[index]!,
       current,
       featureSolids: new Map(featureSolids),
+      planeFrames: new Map(planeFrames),
     };
   };
 
@@ -1263,11 +1391,27 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
 
     const feature = evaluated[index]!;
 
+    if (feature.kind === "reference-plane") {
+      const { faceRef, frame } = feature.parameters;
+      if (!faceRef || !frame) continue;
+      try {
+        const face = current && resolveFace(current, faceRef);
+        if (!face) throw new Error("The face this plane lies on no longer exists — the plane stays where it was");
+        const { point, normal } = flatFacePlane(face);
+        const moved = frameOnFace(frame, point, normal);
+        if (moved !== frame) placePlane(feature.id, moved);
+      } catch (error) {
+        errors[feature.id] = error instanceof Error ? error.message : "The plane could not be placed";
+      }
+      continue;
+    }
+
     if (feature.kind === "imported") {
       try {
         const brep = feature.parameters?.importedBrep;
         const imported = brep ? (deserializeShape(brep) as Solid) : getImportedShape(feature.id);
         if (!imported) throw new Error("Imported geometry is no longer loaded");
+        nameFaces(imported, (_, face) => `${feature.id}:face${face}`);
         current = applyOperation(current, imported, "join");
         featureSolids.set(feature.id, { solid: imported, operation: "join" });
       } catch (error) {
@@ -1303,10 +1447,10 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
       try {
         const patterned =
           feature.kind === "linear-pattern"
-            ? buildLinearPatternSolid(source.solid, feature)
+            ? buildLinearPatternSolid(source.solid, feature, current)
             : feature.kind === "circular-pattern"
-              ? buildCircularPatternSolid(source.solid, feature)
-              : buildMirrorSolid(source.solid, feature);
+              ? buildCircularPatternSolid(source.solid, feature, current)
+              : buildMirrorSolid(source.solid, feature, current);
 
         if (!patterned) {
           errors[feature.id] = "Increase the instance count to add copies";
@@ -1321,7 +1465,7 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
         current = result;
         // Seed and copies together, so this pattern can itself be patterned or mirrored.
         featureSolids.set(feature.id, {
-          solid: asBoolean(source.solid).fuse(patterned),
+          solid: combine(source.solid, patterned, "join"),
           operation: source.operation,
         });
       } catch (error) {
@@ -1340,13 +1484,11 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
       }
       try {
         current =
-          feature.kind === "fillet"
-            ? buildFilletedSolid(current, feature)
-            : feature.kind === "chamfer"
-              ? buildChamferedSolid(current, feature)
-              : feature.kind === "shell"
-                ? buildShelledSolid(current, feature)
-                : buildDraftedSolid(current, feature);
+          feature.kind === "fillet" || feature.kind === "chamfer"
+            ? buildBlendedSolid(current, feature, feature.kind)
+            : feature.kind === "shell"
+              ? buildShelledSolid(current, feature)
+              : buildDraftedSolid(current, feature);
         featureSolids.set(feature.id, { solid: current, operation: "join" });
       } catch (error) {
         errors[feature.id] = error instanceof Error ? error.message : `${feature.kind} failed`;
@@ -1364,7 +1506,7 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
       const loftSketches = sketchIds.map((id) => sketches[id]);
       const planeId = loftSketches[0].planeId;
       const samePlane = loftSketches.every((sketch) => sketch.planeId === planeId);
-      if (!samePlane && !loftPlanesUsable(loftSketches, features)) {
+      if (!samePlane && !loftPlanesUsable(loftSketches, activePlaneFeatures)) {
         errors[feature.id] =
           "Loft sketches must share one plane, or sit on distinct parallel planes (e.g. offset reference planes)";
         continue;
@@ -1393,7 +1535,7 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
       }
 
       try {
-        const solid = buildSweepSolid(sketches[profileId], sketches[pathId]);
+        const solid = buildSweepSolid(sketches[profileId], sketches[pathId], feature.id);
         if (!solid) {
           errors[feature.id] = "The profile needs a closed loop and the path sketch needs a spline or construction line";
           continue;
@@ -1491,9 +1633,10 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
     }
   }
 
+  const moved = planeFrames.size > 0 ? { planeFrames: Object.fromEntries(planeFrames) } : {};
   if (!current) {
     if (persist) replaceCurrentShape(null);
-    return { mesh: null, errors };
+    return { mesh: null, errors, ...moved };
   }
 
   const shape = current as unknown as {
@@ -1514,7 +1657,12 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
 
   if (persist) replaceCurrentShape(current);
 
+  const body = current;
+  const { faces, edgeByHash } = topologyOf(body);
+  const faceIndexByHash = new Map(faces.map((face, index) => [face.hashCode, index]));
+
   return {
+    ...moved,
     mesh: {
       positions: Float32Array.from(triangulated.vertices),
       normals: Float32Array.from(triangulated.normals),
@@ -1524,19 +1672,36 @@ function replay(features: Feature[], sketches: Record<string, Sketch>, persist: 
       // hash straight through: a hash is a fine unique key but a confusing one to show a user
       // ("Face 3821490102"), and small sequential ids are cheap to assign here since
       // `faceGroups` is already in that same face order.
-      faceGroups: triangulated.faceGroups.map((group, index) => ({
-        start: group.start,
-        count: group.count,
-        id: index,
-      })),
+      faceGroups: triangulated.faceGroups.map((group, index) => {
+        const faceIndex = faceIndexByHash.get(group.faceId);
+        const face = faceIndex === undefined ? undefined : faces[faceIndex];
+        return {
+          start: group.start,
+          count: group.count,
+          id: index,
+          ...(face && {
+            type: face.geomType,
+            ...faceLabel(body, faceIndex!),
+            axis: faceAxis(face) ?? undefined,
+          }),
+        };
+      }),
       // Re-keyed the same way `faceGroups` is, for the same reason — a small sequential id
       // is friendlier and more stable-looking than OpenCascade's raw edge hash, even though
       // neither is stable across a rebuild that changes the body's topology.
-      edgeGroups: wireframe.edgeGroups.map((group, index) => ({
-        start: group.start,
-        count: group.count,
-        id: index,
-      })),
+      edgeGroups: wireframe.edgeGroups.map((group, index) => {
+        const edge = edgeByHash.get(group.edgeId)?.edge;
+        return {
+          start: group.start,
+          count: group.count,
+          id: index,
+          ...(edge && {
+            type: edge.geomType,
+            ...edgeLabel(body, group.edgeId),
+            axis: edgeAxis(edge) ?? undefined,
+          }),
+        };
+      }),
     },
     errors,
   };

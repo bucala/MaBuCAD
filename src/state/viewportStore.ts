@@ -1,3 +1,4 @@
+import type { PickSlot } from "@/topology/meshRefs";
 import { create } from "zustand";
 
 import type { ProjectionMode } from "@/components/viewport/scene/CameraRig";
@@ -56,13 +57,15 @@ interface ViewportStore {
    * a sibling, not a descendant — the two need a shared place to agree "picking is on, for
    * this feature" the same way `hiddenFeatureIds` already crosses that same sibling boundary.
    */
-  edgePickModeFeatureId: string | null;
+  pickingFeatureId: string | null;
+  /** Which of that feature's selections the clicks fill — see `topology/meshRefs.ts`. */
+  pickSlot: PickSlot;
   /**
    * Whether the Hole Wizard is waiting for a click on a solid face to place its first
    * hole. Set by `commandRegistry.ts`'s `feature.hole-wizard` when no sketch with an
    * existing point could be resolved, and read by `SolidModel.tsx`, which is the one
    * component that can turn a raycaster hit into a world point + face normal — the same
-   * sibling-store pattern `edgePickModeFeatureId` already uses, except there is no
+   * sibling-store pattern `pickingFeatureId` already uses, except there is no
    * feature id yet to key this by: the sketch and the hole feature are only created once
    * a suitable face is actually clicked (`placeHoleAtPick` in `commandRegistry.ts`).
    */
@@ -112,7 +115,7 @@ interface ViewportStore {
   requestZoomFit: () => void;
   setProjection: (mode: ProjectionMode) => void;
   toggleConstraintsVisible: () => void;
-  setEdgePickMode: (featureId: string | null) => void;
+  setPicking: (featureId: string | null, slot?: PickSlot) => void;
   setHolePlacementActive: (active: boolean) => void;
   toggleGridVisible: () => void;
   toggleSnapToGrid: () => void;
@@ -130,7 +133,8 @@ export const useViewportStore = create<ViewportStore>((set) => ({
   zoomFitRequest: 0,
   projection: "orthographic",
   constraintsVisible: true,
-  edgePickModeFeatureId: null,
+  pickingFeatureId: null,
+  pickSlot: "edgeRefs",
   holePlacementActive: false,
   gridVisible: true,
   snapToGridEnabled: false,
@@ -161,7 +165,7 @@ export const useViewportStore = create<ViewportStore>((set) => ({
   toggleConstraintsVisible: () =>
     set((state) => ({ constraintsVisible: !state.constraintsVisible })),
 
-  setEdgePickMode: (featureId) => set({ edgePickModeFeatureId: featureId }),
+  setPicking: (featureId, slot = "edgeRefs") => set({ pickingFeatureId: featureId, pickSlot: slot }),
   setHolePlacementActive: (active) => set({ holePlacementActive: active }),
 
   toggleGridVisible: () => set((state) => ({ gridVisible: !state.gridVisible })),

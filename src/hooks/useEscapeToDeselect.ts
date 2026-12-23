@@ -66,7 +66,7 @@ export function useEscapeToDeselect() {
 
       if (documentState.featureEdit) {
         target?.blur?.();
-        useViewportStore.getState().setEdgePickMode(null);
+        useViewportStore.getState().setPicking(null);
         useViewportStore.getState().setHolePlacementActive(false);
         documentState.endFeatureEdit("cancel");
         return;

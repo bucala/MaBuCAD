@@ -221,6 +221,28 @@ function arcInterior(
   });
 }
 
+/** Each entity of a region's boundary as a polyline that follows it. */
+export function regionEdges(region: Loop | CircleLoop): { id: string; points: { x: number; y: number }[] }[] {
+  if ("radius" in region) {
+    const { centre, radius } = region;
+    const points = Array.from({ length: 33 }, (_, i) => {
+      const at = (i / 32) * 2 * Math.PI;
+      return { x: centre.x + radius * Math.cos(at), y: centre.y + radius * Math.sin(at) };
+    });
+    return [{ id: region.entityId, points }];
+  }
+  return region.points.map((from, index) => {
+    const segment = region.segments[index];
+    const inner =
+      segment.kind === "spline"
+        ? sampleSpans(from, segment.spans)
+        : segment.kind === "arc"
+          ? arcInterior(from, segment.mid, segment.to)
+          : [];
+    return { id: region.entityIds[index], points: [from, ...inner, segment.to] };
+  });
+}
+
 export interface ProfileRegions {
   /** The loop enclosing the greatest area, extruded as the solid body. */
   outer: Loop | CircleLoop;

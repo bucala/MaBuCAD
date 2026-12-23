@@ -1,5 +1,6 @@
-import { Vector3 } from "three";
+import { Quaternion, Vector3 } from "three";
 
+import type { TopoRef } from "@/topology/topoRef";
 import type { FeatureParameters } from "@/types/document";
 
 import { planeBasis, planeFrame, type PlaneFeature } from "./planeBasis";
@@ -20,6 +21,8 @@ export interface FacePlane {
   /** Unit outward normal, world space. */
   normal: Vector3;
 }
+
+type StoredFrame = NonNullable<FeatureParameters["frame"]>;
 
 interface FaceMesh {
   positions: ArrayLike<number>;
@@ -156,6 +159,44 @@ export function facePlaneSpec(face: FacePlane): FacePlaneSpec {
 /** Snap float noise off a measured offset (1e-6 mm) so a face at 20 mm reads as 20. */
 function roundMm(value: number): number {
   return Math.round(value * 1e6) / 1e6;
+}
+
+/**
+ * A plane's stored frame moved onto where its face is now — the very same object when the
+ * face has not moved. The frame is turned by the smallest rotation that lines it up and its
+ * origin dropped straight onto the face, so a sketch keeps its place and its "up" instead of
+ * jumping to wherever the middle of the face went.
+ */
+export function frameOnFace(frame: StoredFrame, point: Vector3, normal: Vector3): StoredFrame {
+  const unit = normal.clone().normalize();
+  const oldNormal = new Vector3(...frame.normal).normalize();
+  const origin = new Vector3(...frame.origin);
+  const offset = point.clone().sub(origin).dot(unit);
+  if (Math.abs(offset) < 1e-9 && oldNormal.distanceTo(unit) < 1e-9) return frame;
+
+  const turn = new Quaternion().setFromUnitVectors(oldNormal, unit);
+  return {
+    origin: origin.addScaledVector(unit, offset).toArray(),
+    xDir: new Vector3(...frame.xDir).applyQuaternion(turn).toArray(),
+    normal: unit.toArray(),
+  };
+}
+
+/** `facePlaneSpec`, tied to the face so the plane follows it. `distance` becomes the offset
+ * from the face rather than from a default plane. */
+export function followingPlaneSpec(face: FacePlane, faceRef: TopoRef, distance = 0): FacePlaneSpec {
+  const spec = facePlaneSpec(face);
+  const probe: PlaneFeature = { id: "__probe__", kind: "reference-plane", ...spec };
+  const { origin, xDir, normal } = planeFrame(probe.id, [probe]);
+  return {
+    parents: [],
+    parameters: {
+      distance,
+      fromFace: distance === 0,
+      faceRef,
+      frame: { origin: origin.toArray(), xDir: xDir.toArray(), normal: normal.toArray() },
+    },
+  };
 }
 
 /**

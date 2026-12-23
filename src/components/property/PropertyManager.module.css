@@ -205,6 +205,11 @@
   transition: background var(--duration-fast) var(--ease-standard);
 }
 
+/* In a column the row's equal-width `flex` would squash the button's height instead. */
+.section > .actionButton {
+  flex: none;
+}
+
 .actionButton:hover {
   background: var(--fill-control-hover);
 }

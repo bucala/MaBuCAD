@@ -6,6 +6,8 @@
  * This mirrors how SolidWorks, NX and Inventor structure a part.
  */
 
+import type { TopoRef } from "@/topology/topoRef";
+
 export type FeatureKind =
   // Reference geometry present in every new document
   | "annotations"
@@ -143,19 +145,31 @@ export interface FeatureParameters {
    */
   operation?: "join" | "cut" | "intersect";
   /**
-   * World-space points marking the specific edges a Fillet or Chamfer applies to, picked in
-   * the viewport (see `viewportStore.ts`'s `edgePickModeFeatureId` and `SolidModel.tsx`'s
-   * edge-overlay click handling). There is no true persistent edge naming here — a rebuilt
-   * solid's edges have no stable id to reference across a parametric replay the way a real
-   * CAD kernel's topological naming would give them — so each point is instead re-resolved
-   * on every rebuild via `EdgeFinder.withinDistance`, the closest edge to where the point
-   * was picked in the *new* solid. This can occasionally latch onto the wrong edge if the
-   * body changes enough between rebuilds, the honest cost of not having real persistent
-   * naming, but works well for the common case of a shape that only grows/shrinks a little
-   * between edits. A point with no edge near it any more is a rebuild error. Empty or absent means "every edge", matching this app's original,
-   * unselective Fillet/Chamfer behaviour.
+   * How older documents marked the edges a Fillet or Chamfer applies to: world-space points
+   * on them, matched to the nearest edge on every rebuild. A point with no edge near it any
+   * more is a rebuild error. Empty or absent (with no `edgeRefs` either) means every edge.
    */
   edgePoints?: [number, number, number][];
+  /**
+   * The edges a Fillet or Chamfer applies to, each named by the faces it lies between (see
+   * `topology/topoRef.ts`), so they are found again after the body changes shape. Replaces
+   * `edgePoints`, which older documents still carry until their edges are picked again.
+   * Empty means the same as an empty `edgePoints`.
+   */
+  edgeRefs?: TopoRef[];
+  /** Faces a Shell opens or a Draft tilts. Empty or absent: chosen by `axis` instead. */
+  faceRefs?: TopoRef[];
+  /** `draft` only: the flat face the angle is measured from; its normal is the pull
+   * direction. Absent: the horizontal plane through the origin. */
+  neutralFace?: TopoRef;
+  /** The edge or face a linear pattern runs along, a circular pattern turns about, or a
+   * mirror reflects across. Takes the place of `axis` (and `patternCentre`). */
+  axisRef?: TopoRef;
+  /** `mirror` only: the reference plane to reflect across, instead of `axis`. */
+  planeId?: string;
+  /** `reference-plane` only: the face the plane lies on. Every rebuild moves the plane with
+   * the face and stores where it ended up in `frame`. */
+  faceRef?: TopoRef;
   /**
    * Fillet/Chamfer only: true for the brief window between the feature being created (by
    * clicking the ribbon button) and the user picking their first edge — `kernel/rebuild.ts`
@@ -180,12 +194,11 @@ export interface FeatureParameters {
    */
   profileEntityIds?: string[];
   /**
-   * `endCondition: "up-to-surface"` only: the flat face the feature ends on, as a point on
-   * it and its normal (world space). Re-resolved on every rebuild against the body as it is
-   * just before this feature, the same proximity approach as `edgePoints`; a face that is no
-   * longer there is a rebuild error, never a guess.
+   * `endCondition: "up-to-surface"` only: the flat face the feature ends on, found again on
+   * every rebuild in the body as it is just before this feature. The bare point and normal
+   * is how 0.36.0 stored it. A face that is gone is a rebuild error, never a guess.
    */
-  upToFace?: { point: [number, number, number]; normal: [number, number, number] };
+  upToFace?: TopoRef | { point: [number, number, number]; normal: [number, number, number] };
   /**
    * `circular-pattern` only: a point (world space) the pattern's axis passes through.
    * Absent only on documents saved before this field existed, which turn about the seed's

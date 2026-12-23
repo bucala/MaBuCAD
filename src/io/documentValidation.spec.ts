@@ -268,4 +268,21 @@ describe("assembly documents", () => {
     (stray.document as Record<string, unknown>).assembly = { components: [] };
     expect(validateSavedDocument(stray).ok).toBe(false);
   });
+
+  it("accepts well-formed selections and rejects malformed ones", () => {
+    const ref = { kind: "edge", point: [0, 0, 0], names: [["a"], ["b"]], near: [] };
+    const check = (parameters: unknown) => {
+      const file = validDocument();
+      (file.document as { features: { parameters: unknown }[] }).features[0]!.parameters = parameters;
+      const result = validateSavedDocument(file);
+      return result.ok ? null : result.error;
+    };
+    expect(check({ edgeRefs: [ref], axisRef: ref, upToFace: { ...ref, kind: "face" } })).toBeNull();
+    expect(check({ upToFace: { point: [0, 0, 0], normal: [0, 0, 1] } })).toBeNull();
+    for (const bad of [{ ...ref, names: "a" }, { ...ref, point: [0, 0] }, { ...ref, kind: "vertex" }, null]) {
+      expect(check({ edgeRefs: [bad] })).toMatch(/invalid selection/);
+      expect(check({ axisRef: bad })).toMatch(/invalid selection/);
+    }
+    expect(check({ faceRefs: ref })).toMatch(/invalid selection/);
+  });
 });

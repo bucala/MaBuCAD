@@ -169,8 +169,18 @@ function validateDocument(value: unknown): string | null {
     }
     if (parameters?.upToFace !== undefined) {
       const target = parameters.upToFace as Record<string, unknown> | null;
-      if (!isFiniteTuple(target?.point, 3) || !isFiniteTuple(target?.normal, 3)) {
-        return `feature "${feature.id}" has an invalid end face`;
+      const isPlain = isFiniteTuple(target?.point, 3) && isFiniteTuple(target?.normal, 3);
+      if (!isPlain && !isTopoRef(target)) return `feature "${feature.id}" has an invalid end face`;
+    }
+    for (const key of ["neutralFace", "axisRef", "faceRef"] as const) {
+      if (parameters?.[key] !== undefined && !isTopoRef(parameters[key])) {
+        return `feature "${feature.id}" has an invalid selection`;
+      }
+    }
+    for (const key of ["edgeRefs", "faceRefs"] as const) {
+      const refs = parameters?.[key];
+      if (refs !== undefined && !(Array.isArray(refs) && refs.every(isTopoRef))) {
+        return `feature "${feature.id}" has an invalid selection`;
       }
     }
     const brep = (feature.parameters as Record<string, unknown> | undefined)?.importedBrep;
@@ -193,6 +203,20 @@ function validateDocument(value: unknown): string | null {
   if (document.assembly !== undefined) return "only an assembly document can have components";
 
   return null;
+}
+
+function isTopoRef(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const ref = value as Record<string, unknown>;
+  const isNames = (list: unknown) => Array.isArray(list) && list.every((name) => typeof name === "string");
+  return (
+    (ref.kind === "face" || ref.kind === "edge") &&
+    isFiniteTuple(ref.point, 3) &&
+    (ref.direction === undefined || isFiniteTuple(ref.direction, 3)) &&
+    Array.isArray(ref.names) &&
+    ref.names.every(isNames) &&
+    isNames(ref.near)
+  );
 }
 
 function isFiniteTuple(value: unknown, length: number): boolean {

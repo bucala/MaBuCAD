@@ -17,7 +17,6 @@ import {
   FlipVertical,
   Layers,
   Minus,
-  MousePointerClick,
   RotateCcw,
   RotateCw,
   Slice,
@@ -46,14 +45,13 @@ import { extractCircles, extractLoops, regionEntityIds, type CircleLoop, type Lo
 import { featureDisplayName } from "@/i18n/featureNames";
 import { fillTemplate, useTranslation } from "@/i18n/useTranslation";
 import { FEATURE_CATALOG } from "@/state/featureCatalog";
-import { useGeometryStore } from "@/state/geometryStore";
 import { useDocumentStore } from "@/state/documentStore";
-import { pointOnPlanarFace } from "@/sketch/facePlane";
 import { useSketchStore } from "@/state/sketchStore";
 import { useViewportStore } from "@/state/viewportStore";
 import type { EndCondition, FeatureKind, FeatureParameters } from "@/types/document";
 
 import { FeatureActionBar } from "./FeatureActionBar";
+import { PickField } from "./PickField";
 import styles from "./PropertyManager.module.css";
 
 /** Feature kinds whose `parents[0]` is a single profile sketch, editable via the
@@ -142,9 +140,8 @@ export function PropertyManager() {
   const endFeatureEdit = useDocumentStore((state) => state.endFeatureEdit);
   const featureEdit = useDocumentStore((state) => state.featureEdit);
   const sketches = useSketchStore((state) => state.sketches);
-  const edgePickModeFeatureId = useViewportStore((state) => state.edgePickModeFeatureId);
-  const setEdgePickMode = useViewportStore((state) => state.setEdgePickMode);
-  const selectedFaceId = useViewportStore((state) => state.selectedFaceId);
+  const pickingFeatureId = useViewportStore((state) => state.pickingFeatureId);
+  const setPicking = useViewportStore((state) => state.setPicking);
 
   const feature = document.features.find((candidate) =>
     selectedFeatureIds.includes(candidate.id),
@@ -174,10 +171,10 @@ export function PropertyManager() {
   // leaving it on would silently keep sending viewport clicks to a feature the user can no
   // longer see or stop picking for.
   useEffect(() => {
-    if (edgePickModeFeatureId && edgePickModeFeatureId !== feature?.id) {
-      setEdgePickMode(null);
+    if (pickingFeatureId && pickingFeatureId !== feature?.id) {
+      setPicking(null);
     }
-  }, [feature?.id, edgePickModeFeatureId, setEdgePickMode]);
+  }, [feature?.id, pickingFeatureId, setPicking]);
 
   // Unmounting this panel — switching to the Feature Manager or Configurations tab, or the
   // slot being taken over by sketch mode or an Inspect tool — confirms an open session
@@ -269,8 +266,13 @@ export function PropertyManager() {
 
   const isHole = feature.kind === "hole";
   const isEdgeSelectable = feature.kind === "fillet" || feature.kind === "chamfer";
-  const isPickingEdges = edgePickModeFeatureId === feature.id;
-  const pickedEdgeCount = feature.parameters.edgePoints?.length ?? 0;
+  const takesFaces = feature.kind === "shell" || feature.kind === "draft";
+  const isPattern =
+    feature.kind === "linear-pattern" || feature.kind === "circular-pattern" || feature.kind === "mirror";
+  // A picked face or edge takes the place of the world-axis choice, so hide what it overrides.
+  const usesPick = !!feature.parameters.axisRef || (takesFaces && (feature.parameters.faceRefs?.length ?? 0) > 0);
+  const mirrorPlanes =
+    feature.kind === "mirror" ? document.features.filter((candidate) => candidate.kind === "reference-plane") : [];
   const activeHoleType = HOLE_TYPES.find(({ id }) => id === (feature.parameters.holeType ?? "simple"));
   const activeSeatType = SEAT_TYPES.find(({ id }) => id === (feature.parameters.seatType ?? "none"));
   // A hole's own Hole Wizard section below owns `radius` — as a direct input for a simple
@@ -279,17 +281,6 @@ export function PropertyManager() {
   const fields = PARAMETER_FIELDS.filter(
     (field) => feature.parameters[field.key] !== undefined && !(isHole && field.key === "radius"),
   );
-
-  const applySelectedFace = () => {
-    const mesh = useGeometryStore.getState().mesh;
-    const target = mesh && selectedFaceId !== null ? pointOnPlanarFace(mesh, selectedFaceId) : null;
-    if (!target) {
-      useGeometryStore.getState().showToast("That face isn't planar — pick a flat face", 4000);
-      return;
-    }
-    updateParameters(feature.id, { upToFace: target });
-    useViewportStore.getState().setSelectedFaceId(null);
-  };
 
   const applyClearanceHole = (standardId: ClearanceStandardId, size: string, fit: ClearanceFit) => {
     const diameter = resolveClearanceDiameter(standardId, size, fit);
@@ -379,7 +370,7 @@ export function PropertyManager() {
         if (event.key === "Enter" && isSessionOpen && !event.shiftKey) {
           event.preventDefault();
           (event.target as HTMLElement).blur();
-          setEdgePickMode(null);
+          setPicking(null);
           endFeatureEdit("commit");
         }
       }}
@@ -465,44 +456,79 @@ export function PropertyManager() {
         {isEdgeSelectable && (
           <div className={styles.section}>
             <span className={styles.sectionTitle}>{t("propertyManager.edges", "Edges")}</span>
-            <button
-              type="button"
-              className={styles.actionButton}
-              aria-pressed={isPickingEdges}
-              onClick={() => setEdgePickMode(isPickingEdges ? null : feature.id)}
-            >
-              <MousePointerClick size={14} strokeWidth={1.75} />
-              {isPickingEdges
-                ? t("propertyManager.doneSelecting", "Done Selecting")
-                : t("propertyManager.selectEdges", "Select Edges")}
-            </button>
-            <p className={styles.sectionHint}>
-              {pickedEdgeCount === 0
-                ? feature.parameters.edgesPending
+            <PickField
+              feature={feature}
+              slot="edgeRefs"
+              action={t("propertyManager.selectEdges", "Select Edges")}
+              empty={
+                feature.parameters.edgesPending
                   ? t(
                       "propertyManager.noEdgesPicked",
                       "No edges picked yet — nothing is rounded/chamfered until you pick at least one.",
                     )
-                  : t(
-                      "propertyManager.noEdgesAll",
-                      "No edges selected — applies to every edge of the body.",
-                    )
-                : fillTemplate(t("propertyManager.edgeCount", "{{count}} edge(s) selected."), {
-                    count: pickedEdgeCount,
-                  })}
-              {isPickingEdges &&
-                t(
-                  "propertyManager.edgePickingHint",
-                  " Click edges on the model in the viewport; click a picked edge again to remove it.",
-                )}
-            </p>
-            {pickedEdgeCount > 0 && (
+                  : t("propertyManager.noEdgesAll", "No edges selected — applies to every edge of the body.")
+              }
+            />
+          </div>
+        )}
+
+        {takesFaces && (
+          <div className={styles.section}>
+            <span className={styles.sectionTitle}>{t("propertyManager.faces", "Faces")}</span>
+            <PickField
+              feature={feature}
+              slot="faceRefs"
+              action={t("propertyManager.selectFaces", "Select Faces")}
+              empty={t("propertyManager.noFaces", "No faces selected — uses the faces pointing along the axis below.")}
+            />
+          </div>
+        )}
+
+        {feature.kind === "draft" && (
+          <div className={styles.section}>
+            <span className={styles.sectionTitle}>{t("propertyManager.neutralFace", "Neutral plane")}</span>
+            <PickField
+              feature={feature}
+              slot="neutralFace"
+              action={t("propertyManager.selectNeutralFace", "Select Neutral Face")}
+              empty={t(
+                "propertyManager.noNeutralFace",
+                "No face selected — the angle is measured from the horizontal plane through the origin, along Z.",
+              )}
+            />
+          </div>
+        )}
+
+        {isPattern && (
+          <div className={styles.section}>
+            <span className={styles.sectionTitle}>
+              {feature.kind === "mirror"
+                ? t("propertyManager.mirrorPlane", "Mirror plane")
+                : feature.kind === "circular-pattern"
+                  ? t("propertyManager.rotationAxis", "Axis")
+                  : t("propertyManager.direction", "Direction")}
+            </span>
+            <PickField
+              feature={feature}
+              slot="axisRef"
+              action={
+                feature.kind === "mirror"
+                  ? t("propertyManager.selectMirrorFace", "Select Mirror Face")
+                  : feature.kind === "circular-pattern"
+                    ? t("propertyManager.selectAxis", "Select Edge or Round Face")
+                    : t("propertyManager.selectDirection", "Select Edge or Face")
+              }
+              empty={t("propertyManager.noAxis", "Nothing selected — uses the choice below.")}
+            />
+            {feature.kind === "linear-pattern" && (
               <button
                 type="button"
                 className={styles.actionButton}
-                onClick={() => updateParameters(feature.id, { edgePoints: [] })}
+                aria-pressed={feature.parameters.reversed ?? false}
+                onClick={() => updateParameters(feature.id, { reversed: !feature.parameters.reversed })}
               >
-                {t("propertyManager.clearSelection", "Clear Selection")}
+                <FlipVertical size={14} strokeWidth={1.75} />
+                {t("propertyManager.reverseDirection", "Reverse direction")}
               </button>
             )}
           </div>
@@ -883,25 +909,12 @@ export function PropertyManager() {
             </div>
 
             {feature.parameters.endCondition === "up-to-surface" && (
-              <>
-                <p className={styles.sectionHint}>
-                  {feature.parameters.upToFace
-                    ? t("propertyManager.upToFaceSet", "Ends on the selected face.")
-                    : t(
-                        "propertyManager.upToFaceHint",
-                        "Switch the selection filter to Face, click a flat face of the body, then use it here.",
-                      )}
-                </p>
-                <button
-                  type="button"
-                  className={styles.actionButton}
-                  disabled={selectedFaceId === null}
-                  onClick={applySelectedFace}
-                >
-                  <Layers size={14} strokeWidth={1.75} />
-                  {t("propertyManager.useSelectedFace", "Use Selected Face")}
-                </button>
-              </>
+              <PickField
+                feature={feature}
+                slot="upToFace"
+                action={t("propertyManager.selectEndFace", "Select End Face")}
+                empty={t("propertyManager.noEndFace", "Select the flat face this feature ends on.")}
+              />
             )}
 
             {isHole && feature.parameters.endCondition === "blind" && (
@@ -955,6 +968,20 @@ export function PropertyManager() {
               <FlipVertical size={14} strokeWidth={1.75} />
               {t("propertyManager.flipPlane", "Flip plane normal")}
             </button>
+            {feature.parameters.faceRef && (
+              <>
+                <p className={styles.sectionHint}>
+                  {t("propertyManager.followsFace", "Follows the face it was made on; Distance is the offset from it.")}
+                </p>
+                <button
+                  type="button"
+                  className={styles.actionButton}
+                  onClick={() => updateParameters(feature.id, { faceRef: undefined })}
+                >
+                  {t("propertyManager.stopFollowing", "Stop Following Face")}
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -991,7 +1018,7 @@ export function PropertyManager() {
           </div>
         )}
 
-        {feature.parameters.axis !== undefined && (
+        {feature.parameters.axis !== undefined && !usesPick && (
           <label className={styles.field}>
             <span className={styles.fieldLabel}>
               {feature.kind === "mirror"
@@ -1002,20 +1029,25 @@ export function PropertyManager() {
             </span>
             <select
               className={styles.input}
-              value={feature.parameters.axis}
-              onChange={(event) =>
-                updateParameters(feature.id, {
-                  axis: event.target.value as FeatureParameters["axis"],
-                })
-              }
+              value={feature.parameters.planeId ?? feature.parameters.axis}
+              onChange={(event) => {
+                const { value } = event.target;
+                const axis = PATTERN_AXES.find((candidate) => candidate === value);
+                updateParameters(feature.id, axis ? { axis, planeId: undefined } : { planeId: value });
+              }}
             >
               <option value="x">X</option>
               <option value="y">Y</option>
               <option value="z">Z</option>
+              {mirrorPlanes.map((plane) => (
+                <option key={plane.id} value={plane.id}>
+                  {plane.name}
+                </option>
+              ))}
             </select>
           </label>
         )}
-        {feature.kind === "circular-pattern" && (
+        {feature.kind === "circular-pattern" && !usesPick && (
           <>
             {PATTERN_AXES.filter((axis) => axis !== (feature.parameters.axis ?? "z")).map((axis) => (
               <label key={axis} className={styles.field}>
@@ -1037,15 +1069,6 @@ export function PropertyManager() {
             ))}
           </>
         )}
-        {(feature.kind === "shell" || feature.kind === "draft") && (
-          <p className={styles.sectionHint}>
-            {t(
-              "propertyManager.facePickingPending",
-              "No face-picking UI yet — acts on whichever face(s) point exactly along this axis (e.g. Z for the top face of a simple extruded block).",
-            )}
-          </p>
-        )}
-
         {fields.map((field) => (
           <label key={field.key} className={styles.field}>
             <span className={styles.fieldLabel}>

@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { rebuildDocument, replaceCurrentShape, type MeshData } from "@/kernel/rebuild";
 import type { Sketch } from "@/sketch/types";
+import { useDocumentStore } from "./documentStore";
 import type { Feature } from "@/types/document";
 
 export type GeometryStatus = "empty" | "loading-kernel" | "building" | "ready" | "error";
@@ -40,7 +41,7 @@ interface GeometryStore {
   toast: string | null;
   /**
    * The body as it was *before* the feature currently being edge-picked for (see
-   * `viewportStore.ts`'s `edgePickModeFeatureId`), used only while picking. A Fillet/Chamfer
+   * `viewportStore.ts`'s `pickingFeatureId`), used only while picking. A Fillet/Chamfer
    * already applied to every edge by default rounds the whole body the moment it's created —
    * picking specific edges on *that* result would mean clicking already-rounded surfaces
    * whose edges have moved from where the original sharp ones were, which is exactly the kind
@@ -51,7 +52,7 @@ interface GeometryStore {
   previewMesh: MeshData | null;
 
   rebuild: (features: Feature[], sketches: Record<string, Sketch>) => Promise<void>;
-  /** Rebuilds with `hideFeatureId` suppressed, into `previewMesh` rather than `mesh` — the
+  /** Rebuilds only what comes before `hideFeatureId`, into `previewMesh` rather than `mesh` — the
    * document itself is untouched, this is display-only. Calls `rebuildDocument` with
    * `persist=false`: edge-pick mode can stay open indefinitely while the user picks edges,
    * and for that whole window this must never become what `getCurrentShape()` (Export,
@@ -115,6 +116,7 @@ export const useGeometryStore = create<GeometryStore>((set) => ({
         errors: result.errors,
         message: null,
       });
+      if (result.planeFrames) useDocumentStore.getState().setPlaneFrames(result.planeFrames);
     } catch (error) {
       if (request !== latestRequest) return;
       set({
@@ -126,9 +128,10 @@ export const useGeometryStore = create<GeometryStore>((set) => ({
 
   rebuildPreview: async (features, sketches, hideFeatureId) => {
     const request = (latestPreviewRequest += 1);
-    const withoutPicked = features.map((feature) =>
-      feature.id === hideFeatureId ? { ...feature, suppressed: true } : feature,
-    );
+    // The body exactly as the picking feature meets it: later features would show faces that
+    // do not exist yet at that point in the history.
+    const at = features.findIndex((feature) => feature.id === hideFeatureId);
+    const withoutPicked = at === -1 ? features : features.slice(0, at);
 
     try {
       const result = await rebuildDocument(withoutPicked, sketches, false);

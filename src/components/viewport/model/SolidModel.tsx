@@ -18,6 +18,19 @@ import { selectIsSketchMode, useSketchStore } from "@/state/sketchStore";
 import { useViewportStore } from "@/state/viewportStore";
 
 import { useClickGuard } from "../controls/useClickGuard";
+import {
+  acceptsEdge,
+  acceptsFace,
+  applyPick,
+  edgeRefFromMesh,
+  faceRefFromMesh,
+  groupForRef,
+  isMultiPick,
+  slotRefs,
+  takesEdges,
+} from "@/topology/meshRefs";
+import type { TopoRef } from "@/topology/topoRef";
+
 import { nearestEdgeGroupId, snapToNearestEdge } from "./edgePicking";
 import { HoleThreadOverlay } from "./HoleThreadOverlay";
 
@@ -64,13 +77,16 @@ export function SolidModel() {
   const previewMesh = useGeometryStore((state) => state.previewMesh);
   const rebuildPreview = useGeometryStore((state) => state.rebuildPreview);
   const clearPreview = useGeometryStore((state) => state.clearPreview);
+  const showToast = useGeometryStore((state) => state.showToast);
   const isDark = useIsDarkTheme();
   const invalidate = useThree((state) => state.invalidate);
+  const raycaster = useThree((state) => state.raycaster);
 
   const isSketchMode = useSketchStore(selectIsSketchMode);
   const selectFeature = useDocumentStore((state) => state.selectFeature);
   const openContextMenu = useDocumentStore((state) => state.openContextMenu);
   const updateParameters = useDocumentStore((state) => state.updateParameters);
+  const beginFeatureEdit = useDocumentStore((state) => state.beginFeatureEdit);
   const displayMode = useViewportStore((state) => state.displayMode);
   const hiddenFeatureIds = useViewportStore((state) => state.hiddenFeatureIds);
   const modelColorOverride = useSettingsStore((state) => state.modelColor);
@@ -78,8 +94,10 @@ export function SolidModel() {
   const cadDocument = useDocumentStore((state) => state.document);
   const features = cadDocument.features;
   const rollbackIndex = cadDocument.rollbackIndex;
-  const edgePickModeFeatureId = useViewportStore((state) => state.edgePickModeFeatureId);
-  const pickingFeature = features.find((feature) => feature.id === edgePickModeFeatureId);
+  const pickingFeatureId = useViewportStore((state) => state.pickingFeatureId);
+  const pickSlot = useViewportStore((state) => state.pickSlot);
+  const setPicking = useViewportStore((state) => state.setPicking);
+  const pickingFeature = features.find((feature) => feature.id === pickingFeatureId);
   /**
    * Only the sketches that hole features above the rollback bar actually read their centre
    * points from, selected shallowly — the whole `sketches` record is republished by every
@@ -161,7 +179,7 @@ export function SolidModel() {
 
   // Escape backs out of Hole Wizard placement the same way it backs out of any other
   // modal viewport interaction, since there is (yet) no feature selected to drive this
-  // the way `PropertyManager.tsx`'s effect drives `edgePickModeFeatureId`'s cancellation.
+  // the way `PropertyManager.tsx`'s effect drives `pickingFeatureId`'s cancellation.
   useEffect(() => {
     if (!holePlacementActive) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -176,17 +194,14 @@ export function SolidModel() {
   // can't be picked against its own result. Falls back to the normal committed mesh until the
   // preview's own (async) rebuild finishes, so the viewport doesn't flash empty.
   //
-  // The effect's inputs are selected shallowly rather than keyed on the whole document and
-  // sketch records: the features above the rollback bar *excluding* the picked feature
-  // (its own `edgePoints` are the one thing mid-pick edits change, and they contribute
-  // nothing to a preview that suppresses the feature) plus the sketches those features
-  // read. Keying on the whole records meant every document or sketch-store write — each
-  // edge pick included — re-triggered a full async kernel rebuild of an unchanged body.
+  // The inputs are only the features *before* the picking one and the sketches those read,
+  // selected shallowly: a pick edits the picking feature itself, and keying on the whole
+  // document would re-run the kernel on an unchanged body for every click.
   const previewFeatures = useDocumentStore(
     useShallow((state) =>
       state.document.features
         .slice(0, state.document.rollbackIndex)
-        .filter((candidate) => candidate.id !== edgePickModeFeatureId),
+        .slice(0, Math.max(0, state.document.features.findIndex(({ id }) => id === pickingFeatureId))),
     ),
   );
   const previewSketches = useSketchStore(
@@ -201,12 +216,12 @@ export function SolidModel() {
     }),
   );
   useEffect(() => {
-    if (!edgePickModeFeatureId) {
+    if (!pickingFeatureId) {
       clearPreview();
       return;
     }
-    void rebuildPreview(previewFeatures, previewSketches, edgePickModeFeatureId);
-  }, [edgePickModeFeatureId, previewFeatures, previewSketches, rebuildPreview, clearPreview]);
+    void rebuildPreview(previewFeatures, previewSketches, pickingFeatureId);
+  }, [pickingFeatureId, previewFeatures, previewSketches, rebuildPreview, clearPreview]);
 
   const mesh = pickingFeature ? (previewMesh ?? committedMesh) : committedMesh;
 
@@ -250,40 +265,57 @@ export function SolidModel() {
   };
 
   /**
-   * Toggles the clicked point into or out of the picking feature's `edgePoints` — clicking
-   * an already-picked edge again deselects it, matching how selection toggles everywhere
-   * else in this app.
-   *
-   * "Already-picked" is resolved by *which edge* the click landed on, not by how close the
-   * new point sits to a stored one: two clicks anywhere along one long edge can be
-   * centimetres apart along it, so a fixed world-unit radius used to make a zoomed-out
-   * second click add a duplicate pick of the same edge instead of removing it. Both the
-   * new point and the stored ones resolve through the same `nearestEdgeGroupId`, so the
-   * second click finds the first click's edge at any zoom.
-   *
-   * `event.point` comes out in world space, which is also the space the replicad `Solid`
-   * itself lives in (every feature is built through its own sketch plane's real placement —
-   * see `kernel/rebuild.ts`'s `replicadPlaneFor`), so the click point (snapped onto the edge) is stored and
-   * `EdgeFinder.withinDistance` resolves it against the same coordinates on every rebuild.
+   * Puts a clicked face or edge into the selection being filled (`pickSlot`). In a list,
+   * clicking an entry again takes it out — recognised by *which* face or edge it is, so it
+   * works anywhere along a long edge and at any zoom. A single selection ends picking.
    */
+  const pick = (ref: TopoRef | null) => {
+    if (!pickingFeature || !mesh || !ref) return;
+    beginFeatureEdit(pickingFeature.id);
+    updateParameters(
+      pickingFeature.id,
+      applyPick(pickingFeature.parameters, pickSlot, ref, (stored) =>
+        groupForRef(mesh, stored, (point) => nearestEdgeGroupId(mesh, point)),
+      ),
+    );
+    if (!isMultiPick(pickSlot)) setPicking(null);
+  };
+
+  const rejectPick = () =>
+    showToast(
+      pickSlot === "upToFace" || pickSlot === "neutralFace" || pickingFeature?.kind === "mirror"
+        ? "Pick a flat face"
+        : pickingFeature?.kind === "circular-pattern"
+          ? "Pick a round face, or a straight or circular edge"
+          : "Pick a straight or circular edge, a flat face or a round face",
+    );
+
   const handleEdgeClick = (event: ThreeEvent<MouseEvent>) => {
     if (!pickingFeature || !mesh || !isPick(event)) return;
     event.stopPropagation();
 
     const point = snapToNearestEdge(mesh, [event.point.x, event.point.y, event.point.z]);
+    const group = mesh.edgeGroups.find((candidate) => candidate.id === nearestEdgeGroupId(mesh, point));
+    if (!group) return;
+    if (!acceptsEdge(pickingFeature.kind, pickSlot, group)) return rejectPick();
+    pick(edgeRefFromMesh(mesh, group.id, point));
+  };
 
-    const existing = pickingFeature.parameters.edgePoints ?? [];
-    const clickedGroupId = nearestEdgeGroupId(mesh, point);
-    const nearbyIndex =
-      clickedGroupId === null
-        ? -1
-        : existing.findIndex((stored) => nearestEdgeGroupId(mesh, stored) === clickedGroupId);
-    const next = nearbyIndex >= 0 ? existing.filter((_, index) => index !== nearbyIndex) : [...existing, point];
-    // The very first real pick clears `edgesPending` for good — see its own doc comment.
-    // Toggling that first edge back off afterward correctly falls through to "every edge"
-    // like any other Fillet/Chamfer with an empty pick list, not back to "nothing yet".
-    const clearsPending = nearbyIndex < 0 && pickingFeature.parameters.edgesPending;
-    updateParameters(pickingFeature.id, { edgePoints: next, ...(clearsPending ? { edgesPending: false } : {}) });
+  const handleFacePickClick = (event: ThreeEvent<MouseEvent>) => {
+    if (!pickingFeature || !mesh || event.faceIndex == null || !isPick(event)) return;
+    // An edge lies on the faces it joins, so the ray often meets the face a hair before the
+    // edge under the cursor. Leave such a click to the edge — but not one behind the body.
+    const edgeHit = event.intersections.find((hit) => hit.object.userData.isModelEdges === true);
+    if (edgeHit && edgeHit.distance <= event.distance + raycaster.params.Line.threshold) return;
+    event.stopPropagation();
+
+    const group = mesh.faceGroups.find(
+      (candidate) =>
+        event.faceIndex! * 3 >= candidate.start && event.faceIndex! * 3 < candidate.start + candidate.count,
+    );
+    if (!group) return;
+    if (!acceptsFace(pickingFeature.kind, pickSlot, group)) return rejectPick();
+    pick(faceRefFromMesh(mesh, group.id, [event.point.x, event.point.y, event.point.z]));
   };
 
   /**
@@ -455,32 +487,35 @@ export function SolidModel() {
     return buffer;
   }, [mesh]);
 
-  /**
-   * The actual curve of every picked Fillet/Chamfer edge, highlighted as a contour rather
-   * than a marker dropped at the click point — each `edgePoints` entry (see that field's
-   * own doc comment in `types/document.ts`) is resolved to the nearest `EdgeGroup` (the
-   * kernel's own per-edge slice of `mesh.edges`, straight from replicad's `meshEdges()`),
-   * and every vertex belonging to a matched group is drawn. Resolution is
-   * point-to-segment (see `nearestEdgeGroupId`), so a pick in the middle of a long edge
-   * highlights that edge — the only way two groups can tie is a point equidistant from
-   * two distinct edges' segments, where the first one wins, an exact corner case a real
-   * click never produces (it was picked by clicking *somewhere along* one of the edges
-   * meeting there, not exactly on the shared corner point).
-   */
-  const pickedEdgeHighlightGeometry = useMemo(() => {
-    const edgePoints = pickingFeature?.parameters.edgePoints;
-    if (!mesh || !edgePoints?.length || mesh.edgeGroups.length === 0) return null;
-
-    const matchedGroupIds = new Set<number>();
-    for (const point of edgePoints) {
-      const bestGroupId = nearestEdgeGroupId(mesh, point);
-      if (bestGroupId !== null) matchedGroupIds.add(bestGroupId);
+  /** The faces and edges the feature being picked for already holds, drawn as overlays. */
+  const pickedGroups = useMemo(() => {
+    const faces = new Set<number>();
+    const edges = new Set<number>();
+    if (!mesh || !pickingFeature) return { faces, edges };
+    for (const ref of slotRefs(pickingFeature.parameters, pickSlot)) {
+      const id = groupForRef(mesh, ref, (point) => nearestEdgeGroupId(mesh, point));
+      if (id !== null) (ref.kind === "face" ? faces : edges).add(id);
     }
-    if (matchedGroupIds.size === 0) return null;
+    return { faces, edges };
+  }, [mesh, pickingFeature, pickSlot]);
 
+  const pickedFaceHighlightGeometry = useMemo(() => {
+    if (!mesh || pickedGroups.faces.size === 0) return null;
+    const indices = mesh.faceGroups
+      .filter((group) => pickedGroups.faces.has(group.id))
+      .flatMap((group) => Array.from(mesh.indices.subarray(group.start, group.start + group.count)));
+    const buffer = new BufferGeometry();
+    buffer.setAttribute("position", new BufferAttribute(mesh.positions, 3));
+    buffer.setIndex(new BufferAttribute(Uint32Array.from(indices), 1));
+    buffer.computeBoundingSphere();
+    return buffer;
+  }, [mesh, pickedGroups]);
+
+  const pickedEdgeHighlightGeometry = useMemo(() => {
+    if (!mesh || pickedGroups.edges.size === 0) return null;
     const segments: number[] = [];
     for (const group of mesh.edgeGroups) {
-      if (!matchedGroupIds.has(group.id)) continue;
+      if (!pickedGroups.edges.has(group.id)) continue;
       const startFloat = group.start * 3;
       const endFloat = startFloat + group.count * 3;
       for (let i = startFloat; i < endFloat; i += 1) segments.push(mesh.edges[i]);
@@ -490,7 +525,7 @@ export function SolidModel() {
     buffer.setAttribute("position", new BufferAttribute(Float32Array.from(segments), 3));
     buffer.computeBoundingSphere();
     return buffer;
-  }, [mesh, pickingFeature]);
+  }, [mesh, pickedGroups]);
 
   /**
    * Inspect > Measure's picked-face overlay — same "sliced index buffer over the same
@@ -620,6 +655,7 @@ export function SolidModel() {
     edgeGeometry,
     faceHighlightGeometry,
     pickedEdgeHighlightGeometry,
+    pickedFaceHighlightGeometry,
     measureFaceHighlightGeometry,
     measureEdgeHighlightGeometry,
     sectionFaceHighlightGeometry,
@@ -642,6 +678,7 @@ export function SolidModel() {
   useEffect(() => () => edgeGeometry?.dispose(), [edgeGeometry]);
   useEffect(() => () => faceHighlightGeometry?.dispose(), [faceHighlightGeometry]);
   useEffect(() => () => pickedEdgeHighlightGeometry?.dispose(), [pickedEdgeHighlightGeometry]);
+  useEffect(() => () => pickedFaceHighlightGeometry?.dispose(), [pickedFaceHighlightGeometry]);
   useEffect(() => () => measureFaceHighlightGeometry?.dispose(), [measureFaceHighlightGeometry]);
   useEffect(() => () => measureEdgeHighlightGeometry?.dispose(), [measureEdgeHighlightGeometry]);
   useEffect(() => () => sectionFaceHighlightGeometry?.dispose(), [sectionFaceHighlightGeometry]);
@@ -655,7 +692,9 @@ export function SolidModel() {
   // selection with it. Shaded (no edges) is the mirror case: keep the material, drop the
   // B-Rep edge overlay.
   const showShadedMaterial = displayMode !== "wireframe";
-  const showEdges = displayMode !== "shaded";
+  const picksEdges = !!pickingFeature && takesEdges(pickingFeature.kind, pickSlot);
+  // Edges being picked have to be visible to be hit, whatever the display mode.
+  const showEdges = displayMode !== "shaded" || picksEdges;
 
   return (
     <group>
@@ -670,6 +709,8 @@ export function SolidModel() {
         onClick={
           isSketchMode
             ? undefined
+            : pickingFeature
+            ? handleFacePickClick
             : holePlacementActive
             ? handleHolePlacementClick
             : inspectTool === "measure"
@@ -734,6 +775,19 @@ export function SolidModel() {
         </mesh>
       )}
 
+      {pickedFaceHighlightGeometry && (
+        <mesh geometry={pickedFaceHighlightGeometry} raycast={() => null}>
+          <meshBasicMaterial
+            color={PICKED_EDGE_HIGHLIGHT_COLOR}
+            transparent
+            opacity={0.45}
+            depthTest={true}
+            polygonOffset
+            polygonOffsetFactor={-1}
+          />
+        </mesh>
+      )}
+
       {edgeSelectHighlightGeometry && (
         <lineSegments geometry={edgeSelectHighlightGeometry} raycast={() => null}>
           <lineBasicMaterial color={FACE_HIGHLIGHT_COLOR} depthTest={false} linewidth={2} />
@@ -747,11 +801,12 @@ export function SolidModel() {
           // undefined` as an own property, which shadows `LineSegments.prototype.raycast` (the
           // real hit-testing implementation) on the prototype chain, silently breaking clicks.
           // Passing the prototype method explicitly keeps raycasting real while picking.
-          raycast={pickingFeature || inspectTool === "measure" ? LineSegments.prototype.raycast : () => null}
-          onClick={pickingFeature ? handleEdgeClick : inspectTool === "measure" ? handleMeasureEdgeClick : undefined}
+          userData={{ isModelEdges: true }}
+          raycast={(pickingFeature ? picksEdges : inspectTool === "measure") ? LineSegments.prototype.raycast : () => null}
+          onClick={picksEdges ? handleEdgeClick : inspectTool === "measure" ? handleMeasureEdgeClick : undefined}
         >
           <lineBasicMaterial
-            color={pickingFeature ? "#f5c542" : (modelEdgeColorOverride ?? (isDark ? "#1b1f24" : "#2b3138"))}
+            color={picksEdges ? "#f5c542" : (modelEdgeColorOverride ?? (isDark ? "#1b1f24" : "#2b3138"))}
           />
         </lineSegments>
       )}

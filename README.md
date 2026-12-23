@@ -101,12 +101,12 @@ gizmo or exact values, ground or float them, and relink a part file that has mov
   </td>
   <td width="33%" valign="top">
 
-### 🎯 Edge-selective dress-up
+### 🎯 Selections that stay put
 
-Fillet and Chamfer default to every edge, or pick specific ones in the viewport — the picked
-edge highlights as its own contour, not a marker dropped where you clicked — and picks are
-re-resolved geometrically on every rebuild, an honest stand-in for persistent edge naming in
-a kernel with none.
+Pick edges, faces and axes right on the model for Fillet, Chamfer, Shell, Draft, patterns,
+Mirror and Up To Surface. A pick is stored by the feature and sketch entity that made the
+face, so it survives resizing, cuts and reordering, and a sketch on a face moves with the
+face. A pick that is really gone is reported, never guessed.
 
   </td>
   <td width="33%" valign="top">
@@ -290,15 +290,15 @@ Hole Wizard bolt pattern and a fillet — shown in the Feature Manager tree.</su
   or cut geometry each built as if both were on Front. Fixed by building every profile,
   and (for Revolve) its axis, in its own plane's real world coordinates from the start, so
   `fuse`/`cut` always combines solids that are already correctly placed.
-- **Fillet and Chamfer can target specific edges with no persistent edge naming to lean
-  on** — this kernel has none, since it rebuilds from scratch every time. A picked click is
-  stored as a world-space point (the kernel's own solid is already in true world space —
-  see the plane bullet above) and re-resolved on every rebuild via replicad's
-  `EdgeFinder.withinDistance()`. Documented
-  honestly as a geometric-proxy approximation, not true persistent naming: it can
-  occasionally latch onto the wrong edge if the body changes drastically between picks.
+- **Picked edges and faces need names the kernel doesn't give them** — it rebuilds from
+  scratch every time, so nothing about a face persists by itself. `kernel/topology.ts` names
+  each face when a feature creates it (feature id + sketch entity, or start/end cap) and
+  carries the names through every boolean, blend, shell and draft using OpenCASCADE's own
+  modification history. An edge is known by the two faces it joins. `topology/topoRef.ts`
+  matches a stored pick against those names; position only decides between pieces of one split
+  face or edge. No match is a visible feature error, not a guess.
   Picking against an already-rounded result would mean clicking edges that already moved, so
-  entering pick mode previews the body as it was *before* the Fillet/Chamfer being edited.
+  pick mode previews the body as it was just *before* the feature being edited.
   That live preview rebuild (`geometryStore.ts`'s `rebuildPreview`) shares `rebuild.ts`'s
   own replay/checkpoint machinery with every real rebuild for performance, but runs with
   `persist=false` — the one difference is it never writes its own result back into the
@@ -532,9 +532,9 @@ eslint.config.js              ESLint flat config: hook discipline + unused code,
 | Sketch tools | Trim (lines, circles, splines, drag-to-window multi-select), Fillet, Offset, Mirror, Linear/Circular Pattern, Convert to Construction | ✅ |
 | Reference geometry | Plane, Axis, Point, Coordinate System, with a 3D presence. Reference planes are sketchable: offset (and chainable) from any plane, flippable, or made flush with a picked flat face | ✅ |
 | Hole Wizard | Simple/Clearance/Tapped/Taper Tapped, real ISO clearance and tap-drill data, Counterbore/Spotface/Countersink seats, conical drill point, Inventor-style cosmetic thread texture on tapped holes (a real diagonal-line wrap at the hole's actual pitch/diameter/winding, not a plain indicator) | ✅ |
-| Dress-up | Fillet, Chamfer, Shell, Draft, Rib — Fillet/Chamfer start pass-through and arm edge-pick mode immediately, applying to every edge only if none are ever picked; a picked edge that no longer exists is reported on the feature. Shell and Draft still choose faces by world axis | 🟡 |
+| Dress-up | Fillet, Chamfer, Shell, Draft, Rib — Fillet/Chamfer start pass-through and arm edge-pick mode immediately, applying to every edge only if none are ever picked; a picked edge that no longer exists is reported on the feature. Shell opens and Draft tilts picked faces (Draft about a picked neutral face); with none picked, by world axis | ✅ |
 | Advanced solids | Sweep/Cut-Sweep (straight and spline paths, profile swept from where it was drawn), Loft (between profiles on parallel offset planes, at their real positions); both keep the profile's holes. No guide curves yet | 🟡 |
-| Pattern/Mirror (feature-level) | Linear Pattern, Circular Pattern (about an editable centre), Mirror, and patterns of patterns. World axes only; Mirror planes pass through the origin | 🟡 |
+| Pattern/Mirror (feature-level) | Linear Pattern, Circular Pattern, Mirror, and patterns of patterns. Directions, axes and mirror planes come from a picked edge or face, a reference plane (Mirror), or a world axis | ✅ |
 | Theming | Light/Gray/Dark skins, 5 live accent colours, Model/Edge colour overrides | ✅ |
 | 3D Navigation | Zoom-to-cursor, ViewCube toggle + navigation arrows (full-cycle rotation, correct left/right direction), origin indicator + axis labels | ✅ |
 | Selection filter | Body/Face/Edge priority — left-click cycles, right-click opens a direct-pick dropdown | ✅ |

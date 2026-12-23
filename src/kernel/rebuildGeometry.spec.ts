@@ -319,7 +319,7 @@ describe("remaining feature kinds", () => {
     const draft = (axis: "x" | "z") => feature("dr", "draft", [], { angle: 3, axis });
     const { volume } = await build([block(20), draft("x")], [plate]);
     expect(volume).toBeCloseTo(200_000 - 2 * 0.5 * 20 * 20 * Math.tan((3 * Math.PI) / 180) * 100, 2);
-    expect((await rebuild([block(20), draft("z")], [plate])).errors.dr).toMatch(/choose X or Y/);
+    expect((await rebuild([block(20), draft("z")], [plate])).errors.dr).toMatch(/square to the pull direction/);
   });
 
   it("rib is a wall centred on its line", async () => {

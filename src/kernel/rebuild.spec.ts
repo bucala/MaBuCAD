@@ -2,18 +2,17 @@ import { makeBaseBox } from "replicad";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { initKernel } from "./occ";
-import { nearestEdgeTo, pickedEdgeFilter, type Solid } from "./rebuild";
-import { EdgeFinder } from "replicad";
+import { nearestEdgeTo, pickedEdges, type Solid } from "./rebuild";
 
 /**
  * Regression coverage for the "selecting one edge also chamfers edges I didn't want" bug:
- * the old `pickedEdgeFilter` handed a plain `EdgeFinder.withinDistance` radius filter
+ * the old filter handed a plain `EdgeFinder.withinDistance` radius filter
  * straight to `fillet`/`chamfer`, which keeps *every* edge within that radius of a picked
  * point — and near a corner, several real edges routinely sit within `EDGE_PICK_TOLERANCE`
  * (0.75mm) of each other. These pins build a real box with the real OCCT kernel and assert
  * a pick near a corner resolves to exactly the one nearest edge, not every edge nearby.
  */
-describe("nearestEdgeTo / pickedEdgeFilter: one click resolves to one edge", () => {
+describe("nearestEdgeTo / pickedEdges: one click resolves to one edge", () => {
   beforeAll(async () => {
     await initKernel();
   }, 30_000);
@@ -58,28 +57,25 @@ describe("nearestEdgeTo / pickedEdgeFilter: one click resolves to one edge", () 
       alongX.startPoint.toTuple().concat(alongX.endPoint.toTuple()),
     );
 
-    // And the filter built from that single pick must resolve to exactly one real edge —
-    // the bug's own symptom was this count being 2 or more.
-    const filter = pickedEdgeFilter(solid, [point]);
-    expect(filter).toBeDefined();
-    const matches = filter!(new EdgeFinder()).find(solid as never);
-    expect(matches).toHaveLength(1);
+    // And that single pick must resolve to exactly one real edge — the bug's own symptom
+    // was this count being 2 or more.
+    expect(pickedEdges(solid, { edgePoints: [point] })).toHaveLength(1);
   });
 
   it("returns undefined (meaning \"every edge\", replicad's own fillet/chamfer default) when no points are picked", () => {
     const solid = box10();
-    expect(pickedEdgeFilter(solid, undefined)).toBeUndefined();
-    expect(pickedEdgeFilter(solid, [])).toBeUndefined();
+    expect(pickedEdges(solid, {})).toBeUndefined();
+    expect(pickedEdges(solid, { edgePoints: [] })).toBeUndefined();
   });
 
   it("refuses a stale pick instead of falling back to every edge", () => {
     const solid = box10();
     const farAway: [number, number, number] = [1000, 1000, 1000];
     expect(nearestEdgeTo(solid, farAway)).toBeNull();
-    expect(() => pickedEdgeFilter(solid, [farAway])).toThrow(/1 of 1 selected edges no longer exist/);
+    expect(() => pickedEdges(solid, { edgePoints: [farAway] })).toThrow(/1 of 1 selected edges no longer exist/);
 
     // Also when other picks still resolve: a partly applied fillet is just as wrong.
     const good = solid.edges[0]!.pointAt(0.5).toTuple();
-    expect(() => pickedEdgeFilter(solid, [good, farAway])).toThrow(/1 of 2/);
+    expect(() => pickedEdges(solid, { edgePoints: [good, farAway] })).toThrow(/1 of 2/);
   });
 });

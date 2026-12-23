@@ -111,7 +111,7 @@ function applySession(session: DocumentSession): void {
   drawingTools.resetPicking();
   useInspectStore.getState().closeInspect();
   useInspectStore.getState().resetMeshDerivedState();
-  useViewportStore.getState().setEdgePickMode(null);
+  useViewportStore.getState().setPicking(null);
   useViewportStore.getState().setHolePlacementActive(false);
   // Cleared synchronously rather than left to show the outgoing tab's mesh until
   // `useRebuild`'s own debounce catches up — a document switch should read as instant.

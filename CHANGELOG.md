@@ -7,6 +7,44 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Picked edges, faces and axes that stay picked (v0.37.0)
+
+A selection used to be a point in space, so it was lost, or landed on something else, as soon
+as the part changed size. Every face now has a name that comes from the feature and sketch
+entity that made it, and an edge is known by the faces it joins. Selections are found again by
+those names. One that is really gone is reported on the feature; it is never replaced by
+whatever happens to be nearby.
+
+### Added
+- **Fillet / Chamfer** keep their edges when the part is resized, split by a cut, or gets new
+  features earlier in the history. An edge or face selected beforehand is used straight away.
+- **Shell** opens the faces you pick; **Draft** tilts the faces you pick, about a neutral face
+  you pick. With nothing picked, both still use the world axis.
+- **Linear Pattern** can run along a straight edge, a flat face's normal or a round face's
+  axis, and can be reversed. **Circular Pattern** can turn about a circular or straight edge
+  or a round face, so a bolt circle stays centred on its bore. **Mirror** can reflect across a
+  flat face or a reference plane.
+- **Planes and sketches made on a face follow it.** Make the part taller and the sketch, and
+  everything built on it, moves along. **Stop Following Face** pins the plane where it is.
+
+### Changed
+- **Up To Surface** picks its face directly with **Select End Face**; the selection filter is
+  no longer needed.
+- While picking, the viewport shows the part as it is just before the feature. It used to
+  show later features too, whose faces the feature could never use.
+
+### Opening older documents
+- Edges and end faces picked before this version still work by position. They get names once
+  you pick them again.
+- Planes made on a face before this version stay where they are. Start a new sketch on the
+  face to get one that follows.
+
+### Known limits
+- Faces of an imported STEP body are named by their order in the file. Importing a changed
+  file can therefore move a selection.
+- Deleting a sketch line and drawing it again makes a new face, so selections on the old one
+  are reported as lost.
+
 ## 2026-12-23 — Features build the geometry they claim to (v0.36.0)
 
 An audit measured what each feature really builds. Several rebuilt "without errors" while

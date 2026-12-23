@@ -57,4 +57,14 @@ test("a sketch started on a picked face gets a flush plane and extrudes", async 
   await page.getByRole("tab", { name: "Feature Manager" }).click();
   await expect(page.getByRole("treeitem", { name: /^Plane1/ })).toBeVisible();
   await expect(page.getByRole("treeitem", { name: /Boss-Extrude2/ })).toBeVisible();
+
+  // Making the first boss deeper moves the face; the plane goes with it.
+  await page.getByRole("treeitem", { name: /Boss-Extrude1/ }).dblclick();
+  await page.getByRole("tab", { name: "Property Manager" }).click();
+  await page.getByLabel(/^Depth/).fill("60");
+  await expect(page.getByTestId("geometry-status")).toHaveText(/Model up to date/i, { timeout: 60_000 });
+  await page.getByRole("tab", { name: "Feature Manager" }).click();
+  await page.getByRole("treeitem", { name: /^Plane1/ }).click();
+  await page.getByRole("tab", { name: "Property Manager" }).click();
+  await expect(page.getByRole("button", { name: "Stop Following Face" })).toBeVisible();
 });
