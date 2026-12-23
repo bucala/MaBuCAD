@@ -7,6 +7,19 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Angles, radii and diameters on drawings (v0.43.0)
+
+### Added
+- **Angles**: with Smart Dimension click two edges that are not parallel. Drag the value to
+  another side of the edges for the angle there.
+- **Diameters and radii**: click a circle, then empty paper where the value should stand. A
+  whole circle gets a diameter, an arc up to half a circle a radius; double-click the value
+  to show it the other way.
+- A bore or shaft dimensioned across from its side, or in a section through its axis, is
+  written with ⌀.
+- All of them follow the part on Update Views and turn red when their edge or circle is gone,
+  like other dimensions, and take the same tolerances (an angle has no fit).
+
 ## 2026-12-23 — Dimensions follow the part, views find their place (v0.42.0)
 
 ### Added

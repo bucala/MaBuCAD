@@ -345,6 +345,101 @@ test("a new section finds its own place, and dimensions follow the changed part"
   await page.screenshot({ path: testInfo.outputPath("drawing-followed.png") });
 });
 
+/** Turns the saved rectangle into a plate with a leaning right side, 60° at its lower left,
+ * and a bore of the given radius. */
+function boredPlate(partPath: string, to: string, radius: number) {
+  const part = JSON.parse(readFileSync(partPath, "utf8")) as SavedDocument;
+  const [sketch] = Object.values(part.sketches);
+  const lowest = Math.min(...sketch!.points.map(({ y }) => y));
+  const left = Math.min(...sketch!.points.map(({ x }) => x));
+  for (const point of sketch!.points) {
+    const [right, upper] = [point.x - left > 1e-6, point.y - lowest > 1e-6];
+    point.x = (right ? 80 : 0) + (upper ? 40 / Math.sqrt(3) : 0);
+    point.y = upper ? 40 : 0;
+  }
+  sketch!.constraints = [];
+  sketch!.dimensions = [];
+  const common = { suppressed: false, isDefault: false };
+  part.sketches.bore = {
+    ...sketch!,
+    id: "bore",
+    points: [{ ...sketch!.points[0]!, id: "bore-p", x: 55, y: 20 }],
+    entities: [{ id: "bore-c", kind: "circle", center: "bore-p", radius, construction: false }],
+  } as (typeof part.sketches)[string];
+  part.document.features.push(
+    { ...common, id: "bore", name: "Bore sketch", kind: "sketch", parents: [], parameters: {} },
+    { ...common, id: "bored", name: "Bore", kind: "cut-extrude", parents: ["bore"], parameters: { depth: 10, endCondition: "through-all", operation: "cut" } },
+  );
+  part.document.rollbackIndex = part.document.features.length;
+  writeFileSync(to, JSON.stringify(part));
+}
+
+test("angles and diameters are drawn, dragged and follow the part", async ({ page, baseURL }, testInfo) => {
+  test.setTimeout(120_000);
+  await enforceCsp(page, baseURL, SHIPPED_CSP);
+  await page.goto("/");
+  const saved = await buildAndSavePart(page);
+  const [first, second] = [testInfo.outputPath("first.mabucad"), testInfo.outputPath("second.mabucad")];
+  boredPlate(saved, first, 8);
+  boredPlate(saved, second, 11);
+  await insertModelViews(page, first);
+  await expect(page.getByTestId("geometry-status")).toContainText(/Inserted view of/i, { timeout: 60_000 });
+  const front = (await savedSheet(page)).views[0]!;
+  await page.getByTestId("ribbon").getByRole("tab", { name: "Drawing" }).click();
+
+  /** A point of the part on the screen. */
+  const at = async (x: number, y: number) => {
+    const rect = await page.locator(`svg[data-view-id="${front.id}"]`).evaluate((element) => {
+      const { x: left, bottom, width } = element.getBoundingClientRect();
+      return { left, bottom, width };
+    });
+    const scale = rect.width / front.width;
+    return [rect.left + x * scale, rect.bottom - y * scale] as const;
+  };
+  const value = (kind: string) => page.locator(`[data-kind="${kind}"] text`);
+
+  await ribbonButton(page, "Smart Dimension").click();
+  await page.mouse.click(...(await at(35, 0)));
+  await page.mouse.click(...(await at(30 / Math.sqrt(3), 30)));
+  await expect(value("angle")).toHaveText("60°");
+  // The rim of the bore, then empty paper above the plate.
+  await page.mouse.click(...(await at(63, 20)));
+  await page.mouse.click(...(await at(75, 58)));
+  await expect(value("diameter")).toHaveText("⌀16.00");
+  await page.keyboard.press("Escape");
+  await page.screenshot({ path: testInfo.outputPath("sizes.png") });
+
+  // Dragged to the other side of the leaning edge, it is the angle there.
+  const [fromX, fromY] = await value("angle").evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return [x + width / 2, y + height / 2] as const;
+  });
+  await page.mouse.move(fromX, fromY);
+  await page.mouse.down();
+  await page.mouse.move(...(await at(-8, 16)), { steps: 5 });
+  await page.mouse.up();
+  await expect(value("angle")).toHaveText("120°");
+
+  const updateChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Update Views" }).first().click();
+  await (await updateChooser).setFiles(second);
+  await expect(page.getByTestId("geometry-status")).toContainText(/Views updated/i, { timeout: 60_000 });
+  await expect(value("diameter")).toHaveText("⌀22.00");
+  await expect(value("angle")).toHaveText("120°");
+  await expect(page.locator("[data-lost]")).toHaveCount(0);
+
+  const [x, y] = await value("diameter").evaluate((element) => {
+    const { x: left, y: top, width, height } = element.getBoundingClientRect();
+    return [left + width / 2, top + height / 2] as const;
+  });
+  await page.mouse.dblclick(x, y);
+  await page.getByLabel("Shown as").selectOption("radius");
+  await page.screenshot({ path: testInfo.outputPath("form.png") });
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(value("radius")).toHaveText("R11.00");
+  await page.screenshot({ path: testInfo.outputPath("sizes-followed.png") });
+});
+
 test("horizontal sections and horizontal-axis auxiliary views start in their source column", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   await enforceCsp(page, baseURL, SHIPPED_CSP);

@@ -97,7 +97,11 @@ function occupiedBy(view: DrawingViewData, sheet: DrawingSheetData): Obstacle[] 
   };
   const own = <T extends { parentViewId?: string }>(items: T[] | undefined) =>
     items?.filter(({ parentViewId }) => parentViewId === view.id) ?? [];
-  for (const { x1, y1, x2, y2, offsetX, offsetY } of own(sheet.dimensions)) {
+  for (const { kind, x1, y1, x2, y2, offsetX, offsetY } of own(sheet.dimensions)) {
+    if (kind === "angle" || kind === "radius" || kind === "diameter") {
+      reach(x1 + offsetX, y1 + offsetY, 5);
+      continue;
+    }
     reach(x1 + offsetX, y1 + offsetY, 3);
     reach(x2 + offsetX, y2 + offsetY, 3);
   }

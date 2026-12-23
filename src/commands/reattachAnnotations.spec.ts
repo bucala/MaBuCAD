@@ -4,8 +4,9 @@ import { plateText } from "@/assembly/testParts";
 import { parseSavedModel } from "@/io/partFiles";
 import { viewPointToSheet, type Point } from "@/kernel/drawingGeometry";
 import { rebuildAndProjectPart, rebuildAndProjectSection } from "@/kernel/drawingProjection";
+import { dimensionText, firstOffset } from "@/kernel/dimensionShape";
 import { initKernel } from "@/kernel/occ";
-import { centred, measureBetween, pickPlace, type PickedPlace } from "@/kernel/placePicking";
+import { centred, measureAngle, measureBetween, measureCircle, pickPlace, type PickedPlace } from "@/kernel/placePicking";
 import { viewAxes } from "@/kernel/viewAxes";
 import { withDrawingViewPositions } from "@/state/drawingViewMovement";
 import type { DrawingDimensionData, DrawingSheetData, DrawingViewData } from "@/types/document";
@@ -14,11 +15,11 @@ import { reattachAnnotations } from "./reattachAnnotations";
 import { refreshViews, type ViewSource } from "./refreshDrawingViews";
 
 /** A plate standing in the front plane from (0, 0), `width` × 40 × `height` deep, with a
- * bore along Z. */
-function plate({ width = 40, height = 12, bore = 5, at = 20, bored = true, blend = 0 } = {}): ViewSource {
+ * bore along Z. `lean` moves its top right corner to the left. */
+function plate({ width = 40, height = 12, bore = 5, at = 20, bored = true, blend = 0, lean = 0 } = {}): ViewSource {
   const { document, sketches } = parseSavedModel(plateText(height, { bored }), "Plate");
   const square = sketches.s!;
-  square.points = square.points.map((point) => ({ ...point, x: point.x === 40 ? width : point.x }));
+  square.points = square.points.map((point) => ({ ...point, x: point.x === 40 ? width - (point.y === 40 ? lean : 0) : point.x }));
   const circle = sketches.c!;
   circle.points = circle.points.map((point) => ({ ...point, x: at }));
   circle.entities = circle.entities.map((entity) => ({ ...entity, radius: bore }) as typeof entity);
@@ -98,6 +99,21 @@ function dimension(sheet: DrawingSheetData, a: PickedPlace, b: PickedPlace): Dra
   return { ...sheet, dimensions: [...(sheet.dimensions ?? []), made] };
 }
 
+/** Adds an angle between two edges, or the size of a circle. */
+function sized(sheet: DrawingSheetData, a: PickedPlace, b?: PickedPlace): DrawingSheetData {
+  const measured = b ? measureAngle(a, b)! : measureCircle(a, viewOf(sheet, a.viewId).scale)!;
+  const made: DrawingDimensionData = {
+    id: `d${sheet.dimensions?.length ?? 0}`,
+    ...measured,
+    ...firstOffset(measured),
+    parentViewId: a.viewId,
+    ends: [a.ref ?? null, (b ?? a).ref ?? null],
+  };
+  return { ...sheet, dimensions: [...(sheet.dimensions ?? []), made] };
+}
+
+const texts = (sheet: DrawingSheetData) => sheet.dimensions!.map((d) => dimensionText(d, d.value));
+
 async function updated(sheet: DrawingSheetData, source: ViewSource) {
   const { views } = (await refreshViews(sheet, source))!;
   return reattachAnnotations(sheet, withDrawingViewPositions(sheet, views), false);
@@ -137,6 +153,10 @@ describe("picking places on a view", () => {
     expect(values(across)).toEqual([40]);
     const slanted = measureBetween(click(sheet, "front", 0, 11), click(sheet, "front", 11, 40), 2);
     expect(slanted).toBeNull();
+    // A dimension across the bore in a section, or from outside, is its diameter; one
+    // between the plate's own sides is not.
+    expect(dimension(sheet, click(sheet, "cut", -6, 15), click(sheet, "cut", -6, 25)).dimensions![0]!.diametral).toBe(true);
+    expect(across.dimensions![0]!.diametral).toBeUndefined();
   });
 });
 
@@ -161,6 +181,42 @@ describe("Update Views with dimensions on the sheet", () => {
     const { sheet: back } = await updated(next, plate());
     expect(values(back)).toEqual([40, 20, 10, 12, 10]);
     expect(back.dimensions![1]!.x1).toBeCloseTo(with_.dimensions![1]!.x1, 3);
+  });
+
+  it("measures angles, radii and diameters anew", async () => {
+    const leaning = await drawn(plate({ lean: 40 / Math.sqrt(3), blend: 0 }));
+    const right = click(leaning, "front", 40 - 5, 5 * Math.sqrt(3));
+    let with_ = sized(leaning, click(leaning, "front", 30, 0), right);
+    with_ = sized(with_, click(leaning, "front", 20, 15));
+    with_ = dimension(with_, click(leaning, "top", 15, -6), click(leaning, "top", 25, -6));
+    expect(texts(with_)).toEqual(["60°", "⌀10.00", "⌀10.00"]);
+
+    const { sheet: next, lost } = await updated(with_, plate({ lean: 40, bore: 4, width: 60 }));
+    expect(lost).toBe(0);
+    expect(texts(next)).toEqual(["45°", "⌀8.00", "⌀8.00"]);
+    const corner = viewPointToSheet(viewOf(next, "front"), { x: 60, y: 0 });
+    expect(next.dimensions![0]!.x1).toBeCloseTo(corner.x, 3);
+    expect(next.dimensions![0]!.y1).toBeCloseTo(corner.y, 3);
+    // The value stays in the middle of its angle, as it was put.
+    const { offsetX, offsetY } = next.dimensions![0]!;
+    expect((Math.atan2(-offsetY, -offsetX) * 180) / Math.PI).toBeCloseTo(22.5, 3);
+
+    // Square again, the angle is still one; without the bore its diameter is lost.
+    const { sheet: gone, lost: two } = await updated(next, plate({ bored: false }));
+    expect(two).toBe(2);
+    expect(gone.dimensions!.map((d) => !!d.lost)).toEqual([false, true, true]);
+    expect(texts(gone)[0]).toBe("90°");
+    expect(texts((await updated(gone, plate({ bore: 6 }))).sheet)).toEqual(["90°", "⌀12.00", "⌀12.00"]);
+  });
+
+  it("follows the radius of a fillet", async () => {
+    const round = await drawn(plate({ blend: 3 }));
+    const at = 3 - 3 * Math.SQRT1_2;
+    const with_ = sized(round, click(round, "front", at, at));
+    expect(texts(with_)).toEqual(["R3.00"]);
+    const { sheet: next, lost } = await updated(with_, plate({ blend: 5 }));
+    expect(lost).toBe(0);
+    expect(texts(next)).toEqual(["R5.00"]);
   });
 
   it("follows edges whose corners were rounded, and marks what is gone until it is back", async () => {

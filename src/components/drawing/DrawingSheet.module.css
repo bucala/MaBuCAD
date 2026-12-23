@@ -629,7 +629,7 @@
 }
 
 /* Likewise a dimension or note whose place on the model is gone. */
-.annotationLost :is(line, circle, rect) {
+.annotationLost :is(line, path, circle, rect) {
   stroke: #c42b1c;
 }
 

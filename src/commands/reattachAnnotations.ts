@@ -1,6 +1,7 @@
 import { nearestVertex, sheetPointToView, type Point } from "@/kernel/drawingGeometry";
-import { centred, measureBetween, placeAt, resolvePlace, type PickedPlace } from "@/kernel/placePicking";
-import type { DrawingAttachment, DrawingPlaceRef, DrawingSheetData, DrawingViewData } from "@/types/document";
+import { keptOffset } from "@/kernel/dimensionShape";
+import { centred, measureAngle, measureBetween, measureCircle, placeAt, resolvePlace, type PickedPlace } from "@/kernel/placePicking";
+import type { DrawingAttachment, DrawingDimensionData, DrawingPlaceRef, DrawingSheetData, DrawingViewData } from "@/types/document";
 
 import { holeTargetSheetPoint } from "./holeCallout";
 
@@ -98,6 +99,21 @@ export function reattachAnnotations(
     const pair = pairs.get(dimension.parentViewId ?? "");
     if (!pair) return dimension;
     const old = before.dimensions![index]!;
+    if (dimension.kind === "angle" || dimension.kind === "radius" || dimension.kind === "diameter") {
+      const [first, second] = dimension.ends ?? [];
+      const whole = dimension.kind !== "angle";
+      const a = first && resolvePlace(pair.after, first, whole);
+      const b = second && resolvePlace(pair.after, second, whole);
+      const measured =
+        a && b && (whole ? measureCircle(a, pair.after.scale, dimension.kind) : measureAngle(a, b, dimension.rays));
+      if (measured) {
+        const ends: DrawingDimensionData["ends"] = [a.ref ?? null, b.ref ?? null];
+        return { ...dimension, ...measured, ...keptOffset(dimension, measured), ends, lost: undefined };
+      }
+      if (pair.same && !(first && second)) return dimension;
+      lost += 1;
+      return { ...dimension, lost: true };
+    }
     const a = follow(pair, dimension.ends?.[0], { x: old.x1, y: old.y1 });
     const b = follow(pair, dimension.ends?.[1], { x: old.x2, y: old.y2 });
     if (typeof a !== "string" && typeof b !== "string") {

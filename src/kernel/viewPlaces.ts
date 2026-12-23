@@ -174,7 +174,7 @@ export function buildPlaces(
       kind: DrawingPlace["kind"],
       points: Vector3[],
       { faces, near }: Named,
-      extra: Partial<Pick<DrawingPlace, "side" | "arc">> & { radius?: number } = {},
+      extra: Partial<Pick<DrawingPlace, "side" | "ofRadius" | "arc">> & { radius?: number } = {},
     ) => {
       const { radius, ...rest } = extra;
       found.push({
@@ -251,7 +251,7 @@ export function buildPlaces(
             if (!reaches(placed, out)) continue;
             const point = centre.clone().add(out);
             crosses(point, circle.faces);
-            add("cut", [point], circle, { side: sideOf(across.clone().multiplyScalar(sign)) });
+            add("cut", [point], circle, { side: sideOf(across.clone().multiplyScalar(sign)), ofRadius: round(radius) });
             drawn.push(point);
           }
         }
@@ -271,7 +271,7 @@ export function buildPlaces(
           const reach = out.clone().multiplyScalar(sign);
           const rim = centre.clone().addScaledVector(reach, radius);
           if (inside(rim) < -SAME || !reaches(placed, reach)) continue;
-          add("rim", [rim], circle, { side: sideOf(reach) });
+          add("rim", [rim], circle, { side: sideOf(reach), ofRadius: round(radius) });
           drawn.push(rim);
         }
         drawn.sort((p, q) => p.dot(out) - q.dot(out));
@@ -296,7 +296,7 @@ export function buildPlaces(
           if (own.length > 0 && !own.some((circle) => reaches(circle, reach))) continue;
           const edge = reach.clone().multiplyScalar(radius);
           if (inside(on(edge, from)) < -SAME) continue;
-          addLine("outline", on(edge, from), on(edge, to), named, { side: sideOf(reach) });
+          addLine("outline", on(edge, from), on(edge, to), named, { side: sideOf(reach), ofRadius: round(radius) });
         }
       }
       if (cutNormal && Math.abs(direction.dot(cutNormal)) < 1e-9) {
@@ -304,7 +304,10 @@ export function buildPlaces(
         for (const sign of [1, -1]) {
           const points = (crossings.get(face) ?? []).filter((p) => sign * p.clone().sub(middle).dot(across) > SAME);
           for (const [a, b] of pairsAlong(points, direction)) {
-            addLine("trace", a, b, named, { side: sideOf(across.clone().multiplyScalar(sign)) });
+            addLine("trace", a, b, named, {
+              side: sideOf(across.clone().multiplyScalar(sign)),
+              ofRadius: round(radius),
+            });
           }
         }
       }

@@ -11,7 +11,8 @@ import { statAtPath } from "@/io/files";
 import { labelDrop } from "@/commands/freePlace";
 import { sheetPointFromClientRect, sheetPointToView, viewScaleFor } from "@/kernel/drawingGeometry";
 import { itemAt } from "@/kernel/itemMap";
-import { centred, measureBetween, pickPlace, placeAt, type PickedPlace } from "@/kernel/placePicking";
+import { firstOffset } from "@/kernel/dimensionShape";
+import { centred, measureAngle, measureBetween, measureCircle, sameCircle, pickPlace, placeAt, type PickedPlace } from "@/kernel/placePicking";
 import { viewsAreStale } from "@/kernel/drawingStaleness";
 import { hasOldViewDirections, isSquareView, lineOfCut, viewAxes } from "@/kernel/viewAxes";
 import { useDocumentStore } from "@/state/documentStore";
@@ -1467,15 +1468,39 @@ export function DrawingSheet() {
       // converted with one view's scale, so a cross-view span would silently report a wrong
       // number (two views can carry different scales, e.g. a 2:1 Detail next to its source).
       const picked = pickPlace(views, local, PICK_TOLERANCE, dimensionFirstPoint?.viewId);
+      // A circle, then the circle again or empty paper: its size, written where clicked.
+      const onlyCircle = dimensionFirstPoint?.circle && (!picked || sameCircle(dimensionFirstPoint, picked));
+      if (dimensionFirstPoint && onlyCircle) {
+        const { viewId, ref } = dimensionFirstPoint;
+        const size = measureCircle(dimensionFirstPoint, viewScaleFor(views, viewId))!;
+        const offset = picked ? firstOffset(size) : { offsetX: local.x - size.x1, offsetY: local.y - size.y1 };
+        addDrawingDimension({ ...size, ...offset, ends: [ref ?? null, ref ?? null], parentViewId: viewId });
+        setTool("smart-dimension");
+        return;
+      }
       if (!picked) return;
       const place = centred(picked);
       if (!dimensionFirstPoint) {
         pickDimensionFirstPoint(place);
+        if (place.circle) {
+          useGeometryStore.getState().showToast("Click empty paper for the size of the circle, or another place for the distance to it", 4000);
+        }
+        return;
+      }
+      const angle = measureAngle(dimensionFirstPoint, place);
+      if (angle) {
+        addDrawingDimension({
+          ...angle,
+          ...firstOffset(angle),
+          ends: [dimensionFirstPoint.ref ?? null, place.ref ?? null],
+          parentViewId: place.viewId,
+        });
+        setTool("smart-dimension");
         return;
       }
       const measured = measureBetween(dimensionFirstPoint, place, viewScaleFor(views, place.viewId));
       if (!measured) {
-        useGeometryStore.getState().showToast("No distance to measure there: pick two different places or parallel edges", 4000);
+        useGeometryStore.getState().showToast("Nothing to measure there: pick two different places", 4000);
         return;
       }
       addDrawingDimension({
@@ -1869,7 +1894,6 @@ export function DrawingSheet() {
                 dimension={dimension}
                 selected={selectedAnnotation?.kind === "dimension" && selectedAnnotation.id === dimension.id}
                 onSelect={() => selectAnnotation("dimension", dimension.id)}
-                onMove={(offsetX, offsetY) => updateDrawingDimension(dimension.id, { offsetX, offsetY })}
                 onEdit={(patch) => updateDrawingDimension(dimension.id, patch)}
               />
             </g>

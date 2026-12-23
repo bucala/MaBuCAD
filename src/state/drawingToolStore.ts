@@ -36,7 +36,8 @@ export interface SheetPrintJob {
  * and "broken" each need a source view picked first, then their own overlay is configured
  * before confirming.
  * "balloon" numbers one part per click and stays armed; "auto-balloon" needs a view.
- * "smart-dimension" needs two picked points (see `dimensionFirstPoint` below); "ordinate"
+ * "smart-dimension" needs two picks (see `dimensionFirstPoint` below): two places for a
+ * distance, two slanted edges for an angle, a circle and empty paper for its size; "ordinate"
  * needs a datum pick followed by any number of further point picks added to the same chain.
  */
 export type DrawingTool =

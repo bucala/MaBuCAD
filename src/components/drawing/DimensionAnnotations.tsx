@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { dimensionShape, dimensionText, movedTo } from "@/kernel/dimensionShape";
 import { useDrawingToolStore } from "@/state/drawingToolStore";
 import type { DrawingDimensionData, DrawingOrdinateChainData } from "@/types/document";
 
@@ -38,6 +39,18 @@ const LABEL_BOX: Record<ToleranceMode, { width: number; height: number }> = {
   limits: { width: 18, height: 9 },
 };
 
+/** How much paper the value covers. */
+function labelBox(dimension: DrawingDimensionData): { width: number; height: number } {
+  const mode = dimension.toleranceMode ?? "none";
+  const box = LABEL_BOX[mode];
+  const text = dimensionText(dimension, dimension.value);
+  // Beside a leader or an arc the value takes only the room it needs.
+  if (dimension.kind === "angle" || dimension.kind === "radius" || dimension.kind === "diameter") {
+    return { width: text.length * 2 + 2 + box.width - LABEL_BOX.none.width, height: mode === "none" ? 5 : box.height };
+  }
+  return dimension.diametral ? { ...box, width: box.width + 3 } : box;
+}
+
 function signed(value: number): string {
   return value >= 0 ? `+${value.toFixed(2)}` : value.toFixed(2);
 }
@@ -50,7 +63,8 @@ function signed(value: number): string {
  * 286 class designation for "fit". */
 function DimensionLabelContent({ dimension }: { dimension: DrawingDimensionData }) {
   const mode: ToleranceMode = dimension.toleranceMode ?? "none";
-  const nominal = dimension.value.toFixed(2);
+  const nominal = dimensionText(dimension, dimension.value);
+  const unit = dimension.kind === "angle" ? "°" : "";
   const upper = dimension.toleranceUpper ?? 0;
   const lower = dimension.toleranceLower ?? 0;
 
@@ -66,10 +80,10 @@ function DimensionLabelContent({ dimension }: { dimension: DrawingDimensionData 
     return (
       <>
         <text y={-1.6} textAnchor="middle" className={styles.dimensionLabel}>
-          {(dimension.value + upper).toFixed(2)}
+          {dimensionText(dimension, dimension.value + upper)}
         </text>
         <text y={2.4} textAnchor="middle" className={styles.dimensionLabel}>
-          {(dimension.value + lower).toFixed(2)}
+          {dimensionText(dimension, dimension.value + lower)}
         </text>
       </>
     );
@@ -83,9 +97,11 @@ function DimensionLabelContent({ dimension }: { dimension: DrawingDimensionData 
         </text>
         <text x={-1} y={-1.4} textAnchor="start" className={styles.dimensionLabelSmall}>
           {signed(upper)}
+          {unit}
         </text>
         <text x={-1} y={2.4} textAnchor="start" className={styles.dimensionLabelSmall}>
           {signed(lower)}
+          {unit}
         </text>
       </>
     );
@@ -95,6 +111,7 @@ function DimensionLabelContent({ dimension }: { dimension: DrawingDimensionData 
     return (
       <text textAnchor="middle" dominantBaseline="middle" className={styles.dimensionLabel}>
         {nominal} ±{Math.abs(upper).toFixed(2)}
+        {unit}
       </text>
     );
   }
@@ -132,9 +149,9 @@ function DimensionLabelContent({ dimension }: { dimension: DrawingDimensionData 
 }
 
 /**
- * One drawing-level linear dimension (`annotation.smart-dimension`'s own data) — extension
- * lines from the two measured points out to a draggable dimension line, with the real-world
- * value labelled at its midpoint.
+ * One drawing-level dimension (`annotation.smart-dimension`'s own data): a distance, an
+ * angle, a radius or a diameter, drawn as `dimensionShape` lays it out, with a value that
+ * can be dragged.
  *
  * Unlike a sketch dimension, this never drives geometry: it is read-only annotation over an
  * already-projected view (see `DrawingDimensionData`'s own doc comment). Double-click opens
@@ -145,41 +162,38 @@ export function DimensionView({
   dimension,
   selected,
   onSelect,
-  onMove,
   onEdit,
 }: {
   dimension: DrawingDimensionData;
   selected: boolean;
   onSelect: () => void;
-  onMove: (offsetX: number, offsetY: number) => void;
   onEdit: (patch: Partial<DrawingDimensionData>) => void;
 }) {
   const zoom = useDrawingToolStore((state) => state.zoom);
   const dragOrigin = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
   const [editing, setEditing] = useState(false);
 
-  const q1 = { x: dimension.x1 + dimension.offsetX, y: dimension.y1 + dimension.offsetY };
-  // A horizontal or vertical dimension stays so when the points it measures are not level.
-  const q2 = {
-    x: (dimension.kind === "vertical" ? dimension.x1 : dimension.x2) + dimension.offsetX,
-    y: (dimension.kind === "horizontal" ? dimension.y1 : dimension.y2) + dimension.offsetY,
-  };
-  const length = Math.max(Math.hypot(q2.x - q1.x, q2.y - q1.y), 1e-6);
-  const dirX = (q2.x - q1.x) / length;
-  const dirY = (q2.y - q1.y) / length;
-  const midX = (q1.x + q2.x) / 2;
-  const midY = (q1.y + q2.y) / 2;
-  const box = LABEL_BOX[dimension.toleranceMode ?? "none"];
+  const { extensions, lines, arc, arrows, label } = dimensionShape(dimension);
+  const box = labelBox(dimension);
 
   return (
-    <g data-drawing-dimension={dimension.id} className={selected ? styles.dimensionSelected : styles.dimension}>
-      <line x1={dimension.x1} y1={dimension.y1} x2={q1.x} y2={q1.y} className={styles.extensionLine} />
-      <line x1={dimension.x2} y1={dimension.y2} x2={q2.x} y2={q2.y} className={styles.extensionLine} />
-      <line x1={q1.x} y1={q1.y} x2={q2.x} y2={q2.y} className={styles.dimensionLine} />
-      <polygon points={arrowheadPoints(q1.x, q1.y, dirX, dirY)} className={styles.dimensionArrow} />
-      <polygon points={arrowheadPoints(q2.x, q2.y, -dirX, -dirY)} className={styles.dimensionArrow} />
+    <g
+      data-drawing-dimension={dimension.id}
+      data-kind={dimension.kind}
+      className={selected ? styles.dimensionSelected : styles.dimension}
+    >
+      {extensions.map(([a, b], i) => (
+        <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className={styles.extensionLine} />
+      ))}
+      {lines.map(([a, b], i) => (
+        <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className={styles.dimensionLine} />
+      ))}
+      {arc && <path d={arc} fill="none" className={styles.dimensionLine} />}
+      {arrows.map(({ tip, back }, i) => (
+        <polygon key={i} points={arrowheadPoints(tip.x, tip.y, back.x, back.y)} className={styles.dimensionArrow} />
+      ))}
       <g
-        transform={`translate(${midX} ${midY})`}
+        transform={`translate(${label.x} ${label.y})`}
         onClick={(event) => {
           event.stopPropagation();
           onSelect();
@@ -199,7 +213,7 @@ export function DimensionView({
           if (!dragOrigin.current) return;
           const dx = (event.clientX - dragOrigin.current.x) / (SHEET_SCALE * zoom);
           const dy = (event.clientY - dragOrigin.current.y) / (SHEET_SCALE * zoom);
-          onMove(dragOrigin.current.ox + dx, dragOrigin.current.oy + dy);
+          onEdit(movedTo(dimension, dragOrigin.current.ox + dx, dragOrigin.current.oy + dy));
         }}
         onPointerUp={() => {
           dragOrigin.current = null;
@@ -246,8 +260,15 @@ function DimensionToleranceForm({
   const [lower, setLower] = useState(String(dimension.toleranceLower ?? -0.1));
   const [fitClass, setFitClass] = useState(dimension.fitClass ?? "H7");
 
+  const round = dimension.kind === "radius" || dimension.kind === "diameter";
+  const [size, setSize] = useState(dimension.kind);
+
   const commit = () =>
     onDone({
+      ...(size !== dimension.kind && {
+        kind: size,
+        value: size === "diameter" ? dimension.value * 2 : dimension.value / 2,
+      }),
       toleranceMode: mode,
       toleranceUpper: Number(upper) || 0,
       toleranceLower: Number(lower) || 0,
@@ -256,8 +277,19 @@ function DimensionToleranceForm({
 
   return (
     <div className={styles.gdtForm} onClick={(event) => event.stopPropagation()}>
+      {round && (
+        <select
+          aria-label="Shown as"
+          value={size}
+          onChange={(event) => setSize(event.target.value as typeof size)}
+          className={styles.gdtFormInput}
+        >
+          <option value="diameter">diameter (⌀)</option>
+          <option value="radius">radius (R)</option>
+        </select>
+      )}
       <select value={mode} onChange={(event) => setMode(event.target.value as ToleranceMode)} className={styles.gdtFormInput}>
-        {(Object.keys(TOLERANCE_MODE_LABELS) as ToleranceMode[]).map((key) => (
+        {(Object.keys(TOLERANCE_MODE_LABELS) as ToleranceMode[]).filter((key) => key !== "fit" || dimension.kind !== "angle").map((key) => (
           <option key={key} value={key}>
             {TOLERANCE_MODE_LABELS[key]}
           </option>

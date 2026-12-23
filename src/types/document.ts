@@ -363,6 +363,8 @@ export interface DrawingPlace {
   near?: number[];
   /** Which of the two alike on either side of a round face. */
   side?: 1 | -1;
+  /** Radius of the round face or edge that `side` is a side of. */
+  ofRadius?: number;
   /** The assembly component it is on. */
   part?: number;
   /** Start, middle and end of a part circle, as angles in the view. */
@@ -383,6 +385,7 @@ export interface DrawingPlaceRef {
   faces: string[][];
   near: string[];
   side?: 1 | -1;
+  ofRadius?: number;
   part?: string;
   /** Where it was when last seen, along the view's own axes. Decides only between equally
    * good matches. */
@@ -571,6 +574,14 @@ export interface DrawingNoteData {
   fontSize: number;
 }
 
+/** One side of an angle: which way it goes from the corner, in radians clockwise on the
+ * sheet from the right, and how far along that way its edge begins and ends, sheet mm. */
+export interface DrawingRay {
+  angle: number;
+  near: number;
+  far: number;
+}
+
 /**
  * A dimension measured directly on a placed view's own projected geometry — distinct from a
  * sketch dimension (`sketch/types.ts`'s `Dimension`), which drives constraint-solved 2D
@@ -590,8 +601,18 @@ export interface DrawingDimensionData {
   parentViewId?: string;
   /** "linear" is a free aligned distance; "horizontal"/"vertical" project onto one axis
    * only — auto-picked from how the two points relate when the dimension was created
-   * (see `commands/drawingCommands.ts`'s `runPickDimensionPoint`). */
-  kind: "linear" | "horizontal" | "vertical";
+   * (see `kernel/placePicking.ts`'s `measureBetween`).
+   *
+   * An "angle" is between two edges: `x1,y1` is where they meet, `value` is in degrees. A
+   * "radius" or "diameter" has the circle's centre in `x1,y1` and a point on it in `x2,y2`.
+   * For these three `offsetX/Y` leads from `x1,y1` to the written value. */
+  kind: "linear" | "horizontal" | "vertical" | "angle" | "radius" | "diameter";
+  /** The two edges of an angle. */
+  rays?: [DrawingRay, DrawingRay];
+  /** Start, middle and end angles when a radius or diameter is of a part circle. */
+  arc?: [number, number, number];
+  /** A distance across a round face seen from its side, written with ⌀. */
+  diametral?: boolean;
   x1: number;
   y1: number;
   x2: number;
