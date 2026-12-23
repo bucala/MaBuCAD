@@ -54,6 +54,14 @@ function DimensionLabelContent({ dimension }: { dimension: DrawingDimensionData 
   const upper = dimension.toleranceUpper ?? 0;
   const lower = dimension.toleranceLower ?? 0;
 
+  if (dimension.lost) {
+    return (
+      <text textAnchor="middle" dominantBaseline="middle" className={styles.dimensionLabel}>
+        {nominal} ?
+      </text>
+    );
+  }
+
   if (mode === "limits") {
     return (
       <>
@@ -151,7 +159,11 @@ export function DimensionView({
   const [editing, setEditing] = useState(false);
 
   const q1 = { x: dimension.x1 + dimension.offsetX, y: dimension.y1 + dimension.offsetY };
-  const q2 = { x: dimension.x2 + dimension.offsetX, y: dimension.y2 + dimension.offsetY };
+  // A horizontal or vertical dimension stays so when the points it measures are not level.
+  const q2 = {
+    x: (dimension.kind === "vertical" ? dimension.x1 : dimension.x2) + dimension.offsetX,
+    y: (dimension.kind === "horizontal" ? dimension.y1 : dimension.y2) + dimension.offsetY,
+  };
   const length = Math.max(Math.hypot(q2.x - q1.x, q2.y - q1.y), 1e-6);
   const dirX = (q2.x - q1.x) / length;
   const dirY = (q2.y - q1.y) / length;
@@ -334,10 +346,11 @@ export function OrdinateChainView({
         const labelX = chain.axis === "x" ? point.x : chain.datumX - 10;
         const labelY = chain.axis === "x" ? chain.datumY - 10 : point.y;
         return (
-          <g key={point.id}>
+          <g key={point.id} className={point.lost ? styles.annotationLost : undefined} data-lost={point.lost}>
             <line x1={point.x} y1={point.y} x2={footX} y2={footY} className={styles.extensionLine} />
             <text x={labelX} y={labelY} textAnchor="middle" className={styles.dimensionLabel}>
               {point.value.toFixed(2)}
+              {point.lost && " ?"}
             </text>
           </g>
         );

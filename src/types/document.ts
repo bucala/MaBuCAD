@@ -343,6 +343,62 @@ export interface DrawingItemMap {
   runs: string;
 }
 
+/**
+ * What a place on the model is, as a view shows it: a `corner`; a `circle` seen face on, or
+ * the `rim` point where one seen from its side ends; a straight `edge`; the `outline` of a
+ * round face; and on a section, where the cut goes through an edge (`cut`) or a face
+ * (`trace`).
+ */
+export type DrawingPlaceKind = "corner" | "circle" | "rim" | "edge" | "outline" | "cut" | "trace";
+
+/** See `kernel/viewPlaces.ts`. Numbers for names point into `DrawingPlaces.names`. */
+export interface DrawingPlace {
+  kind: DrawingPlaceKind;
+  /** In the coordinates of the view's cached paths: a point, the two ends of a line, or a
+   * circle's centre and radius. */
+  at: number[];
+  /** Names of each face that makes it. */
+  faces: number[][];
+  /** Names of the faces around it. */
+  near?: number[];
+  /** Which of the two alike on either side of a round face. */
+  side?: 1 | -1;
+  /** The assembly component it is on. */
+  part?: number;
+  /** Start, middle and end of a part circle, as angles in the view. */
+  arc?: [number, number, number];
+}
+
+/** Every place of the model a view shows, the nearest to the viewer first. */
+export interface DrawingPlaces {
+  /** The view's `originX`/`originY`; for a detail, those of the view it enlarges. */
+  origin: [number, number];
+  names: string[];
+  list: DrawingPlace[];
+}
+
+/** The place an annotation holds on to, found again whenever its view is drawn anew. */
+export interface DrawingPlaceRef {
+  kind: DrawingPlaceKind;
+  faces: string[][];
+  near: string[];
+  side?: 1 | -1;
+  part?: string;
+  /** Where it was when last seen, along the view's own axes. Decides only between equally
+   * good matches. */
+  point: [number, number];
+  /** Where on it: a fraction of a line's length, or an angle on a circle. A circle without
+   * one means its centre. */
+  along?: number;
+}
+
+/** An annotation with an arrow at one place on a view. */
+export interface DrawingAttachment {
+  place?: DrawingPlaceRef;
+  /** The place it pointed at is no longer in the view. */
+  lost?: boolean;
+}
+
 /** One line of an assembly's parts list: a part, and every component that is a copy of it. */
 export interface DrawingItem {
   partName: string;
@@ -364,7 +420,7 @@ export interface DrawingBalloonData {
 }
 
 /** A standards-aware, leadered hole note — `annotation.hole-callout`'s own data. */
-export interface DrawingHoleCalloutData {
+export interface DrawingHoleCalloutData extends DrawingAttachment {
   id: string;
   /** Which placed view this callout is bound to — always set by the picker, because a
    * callout is only created from a projected hole edge. */
@@ -434,6 +490,8 @@ export interface DrawingViewData {
   holeTargets?: DrawingHoleTargetData[];
   /** Assembly views only: what balloons are picked with. */
   itemMap?: DrawingItemMap;
+  /** What annotations on the view can hold on to. Absent on views from before v0.42.0. */
+  places?: DrawingPlaces;
   /** Absent for a `"standard"` view — see `DrawingViewKind`'s own doc comment. */
   kind?: DrawingViewKind;
   /** Set when the user has deliberately unlinked this view from its creation-direction
@@ -522,8 +580,8 @@ export interface DrawingNoteData {
  *
  * `x1,y1`/`x2,y2` are both sheet mm, snapped from the picked view's own projected vertices
  * (see `kernel/drawingGeometry.ts`'s `nearestVertex`) at the moment the dimension was
- * created. A bound dimension translates with its view, but rescaling or refreshing the
- * projected geometry does not re-measure it automatically.
+ * created. A bound dimension translates with its view, and Update Views measures it again
+ * between the places in `ends`.
  */
 export interface DrawingDimensionData {
   id: string;
@@ -542,6 +600,10 @@ export interface DrawingDimensionData {
    * own `scale` — a dimension on a 2:1 detail view still reads the part's actual size, not
    * the enlarged on-paper one. */
   value: number;
+  /** What it measures between; `null` for an end that isn't a known place on the model. */
+  ends?: [DrawingPlaceRef | null, DrawingPlaceRef | null];
+  /** An end is no longer in the view, so the value may not be true any more. */
+  lost?: boolean;
   /** Offset of the dimension line/label from the two points' own midpoint, sheet mm —
    * draggable, the same "user can always declutter a crowded drawing" convention every
    * other placed element here already follows. */
@@ -582,14 +644,15 @@ export interface DrawingOrdinateChainData {
   axis: "x" | "y";
   datumX: number;
   datumY: number;
+  datumPlace?: DrawingPlaceRef;
   /** Each further point in the chain, sheet mm — `value` is that point's real-world offset
    * from the datum along `axis`, already divided by the source view's `scale`. */
-  points: { id: string; x: number; y: number; value: number }[];
+  points: ({ id: string; x: number; y: number; value: number } & DrawingAttachment)[];
 }
 
 /** A datum feature symbol (boxed letter + filled triangle) with a leader to the feature it
  * references — GD&T's own "named reference surface/point" convention (ASME Y14.5). */
-export interface DrawingDatumData {
+export interface DrawingDatumData extends DrawingAttachment {
   id: string;
   /** Which placed view this datum is bound to, if any — see `DrawingViewData`'s own
    * "bound annotations" doc comment. */
@@ -637,7 +700,7 @@ export interface GdtDatumReference {
 
 /** A GD&T feature control frame — symbol, tolerance value and up to three datum
  * references, with a leader to the feature it constrains. */
-export interface DrawingGdtData {
+export interface DrawingGdtData extends DrawingAttachment {
   id: string;
   /** Which placed view this frame is bound to, if any — see `DrawingViewData`'s own
    * "bound annotations" doc comment. */
@@ -680,7 +743,7 @@ export type SurfaceLaySymbol = "=" | "⊥" | "X" | "M" | "C" | "R" | "P";
 
 /** An ISO 21920-1 surface finish (roughness) symbol with a leader — `annotation.surface-finish`'s
  * own data. `roughness` is free text (e.g. "Ra 1.6", "3.2", or blank for "any process"). */
-export interface DrawingSurfaceFinishData {
+export interface DrawingSurfaceFinishData extends DrawingAttachment {
   id: string;
   /** Which placed view this symbol is bound to, if any — see `DrawingViewData`'s own
    * "bound annotations" doc comment. */
@@ -748,7 +811,7 @@ export interface WeldSideData {
  * line matches which side of the joint" convention, which is what actually lets a welder
  * standing at the arrow tell arrow-side and other-side apart without extra text.
  */
-export interface DrawingWeldData {
+export interface DrawingWeldData extends DrawingAttachment {
   id: string;
   /** Which placed view this weld symbol is bound to, if any — see `DrawingViewData`'s own
    * "bound annotations" doc comment. */

@@ -5,6 +5,7 @@ import { materialOf, parseSavedPart } from "@/io/partFiles";
 import { initKernel } from "./occ";
 import { rebuildDocumentSync, type MeshData, type Solid } from "./rebuild";
 import { contentHash } from "./rebuildCache";
+import { nameCopy } from "./topology";
 
 /**
  * Builds the display mesh of a saved Part file for an Assembly component.
@@ -70,7 +71,7 @@ function ownCopy(solid: Solid): Solid {
   const { wrapped } = solid as unknown as { wrapped: Parameters<typeof cast>[0] };
   const copy = cast(wrapped.Moved(nowhere, false));
   nowhere.delete();
-  return copy as unknown as Solid;
+  return nameCopy(copy as unknown as Solid, solid, (name) => name);
 }
 
 /** Test-only: forget every cached mesh. Never called by the app. */

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { DEFAULT_PROJECTION_METHOD, moveAlignedViews, repositionStandardViews } from "@/commands/drawingViewLayout";
+import { settleViews } from "@/commands/freePlace";
 import type {
   AssemblyComponent,
   AssemblyMate,
@@ -31,6 +32,7 @@ import type { UnitSystemId } from "@/types/ui";
 import { highestIdSuffix } from "@/utils/idSuffix";
 
 import { FEATURE_CATALOG } from "./featureCatalog";
+import { sheetFrame } from "./sheetFrame";
 import { withDrawingViewPositions } from "./drawingViewMovement";
 import { DEFAULT_SHEET_FORMAT_ID, DEFAULT_TITLE_BLOCK_VALUES_SEED } from "./templateStore";
 
@@ -937,7 +939,9 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
         const views = view.kind === "standard"
           ? repositionStandardViews(added, drawing.projectionMethod ?? DEFAULT_PROJECTION_METHOD)
           : added;
-        return { ...document, drawing: withDrawingViewPositions(drawing, views) };
+        const laidOut = withDrawingViewPositions(drawing, views);
+        const settled = settleViews(document.drawing, laidOut, sheetFrame(drawing));
+        return { ...document, drawing: withDrawingViewPositions(laidOut, settled) };
       }),
 
     addDrawingNote: (note) => {

@@ -1,4 +1,4 @@
-import type { DrawingHoleTargetData, DrawingItemMap, DrawingViewData, ProjectionMethod, ScreenAxis, StandardProjectionKind } from "@/types/document";
+import type { DrawingHoleTargetData, DrawingItemMap, DrawingPlaces, DrawingViewData, ProjectionMethod, ScreenAxis, StandardProjectionKind } from "@/types/document";
 
 /**
  * Pure sheet-position math for the standard six-view (plus Isometric) layout — factored out
@@ -92,6 +92,7 @@ interface InitialViewGeometry extends SizedView {
   threadPaths?: string[];
   holeTargets?: DrawingHoleTargetData[];
   itemMap?: DrawingItemMap;
+  places?: DrawingPlaces;
 }
 
 /**
@@ -244,6 +245,7 @@ export function layoutInitialViews(
       threadPaths: view.threadPaths,
       holeTargets: view.holeTargets,
       itemMap: view.itemMap,
+      places: view.places,
       kind: "standard" as const,
     };
   });

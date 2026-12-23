@@ -628,6 +628,26 @@
   fill: #c42b1c;
 }
 
+/* Likewise a dimension or note whose place on the model is gone. */
+.annotationLost :is(line, circle, rect) {
+  stroke: #c42b1c;
+}
+
+.annotationLost :is(text, polygon, tspan) {
+  fill: #c42b1c;
+}
+
+.annotationLost .dimensionLabelBg {
+  stroke: none;
+}
+
+.pickPreview {
+  fill: none;
+  stroke: var(--accent, #0078d4);
+  stroke-width: 0.6;
+  pointer-events: none;
+}
+
 /* ISO 6433: item numbers stand out from the dimensions around them. */
 .balloonNumber {
   fill: #1a1a1a;

@@ -34,6 +34,7 @@ import type { PointEntity, Sketch } from "@/sketch/types";
 import { useDocumentStore } from "@/state/documentStore";
 import { useDrawingToolStore } from "@/state/drawingToolStore";
 import { useGeometryStore } from "@/state/geometryStore";
+import { sheetFrame } from "@/state/sheetFrame";
 import { withDrawingViewPositions } from "@/state/drawingViewMovement";
 import { useWorkspaceStore } from "@/state/workspaceStore";
 import type {
@@ -45,6 +46,8 @@ import type {
   StandardProjectionKind,
 } from "@/types/document";
 
+import { placeView, settleViews } from "./freePlace";
+import { reattachAnnotations } from "./reattachAnnotations";
 import { refreshViews } from "./refreshDrawingViews";
 
 /**
@@ -67,6 +70,22 @@ function captureDrawingCommand(): () => boolean {
     useGeometryStore.getState().showToast("Drawing command cancelled because the drawing changed");
     return false;
   };
+}
+
+/** Adds a view where there is room for it and tells how that went. */
+function addWhereFree(
+  sheet: DrawingSheetData,
+  view: DrawingViewData,
+  created: string,
+  refreshed?: Pick<DrawingSheetData, "items" | "tables">,
+): void {
+  const { showToast } = useGeometryStore.getState();
+  const placed = placeView(view, sheet, sheetFrame(sheet));
+  useDocumentStore.getState().addDrawingView(placed.view, refreshed);
+  useDrawingToolStore.getState().resetPicking();
+  if (placed.room === "ok") showToast(created);
+  else if (placed.room === "aside") showToast(`${created}. No room in line with its source, so it stands on its own`, 6000);
+  else showToast(`${created}, but the sheet has no room for it. Choose a larger sheet`, 7000);
 }
 
 /** Views made now would not fit the ones an old drawing still has. */
@@ -279,9 +298,12 @@ export async function runUpdateViews(): Promise<void> {
     // re-projection would reproduce the cache it already has — seconds of kernel work for a
     // guaranteed identical result. Re-stamp instead, which also clears the out-of-date
     // indicator for the honest case of a part file merely re-saved without changing.
-    // Views of an assembly drawn before balloons existed are redrawn once to allow them.
-    const canBeNumbered = !partDocument.assembly || current?.views.every((view) => view.itemMap || (view.kind && view.kind !== "standard"));
-    if (current && hasStandardViews && canBeNumbered && !hasOldViewDirections(current) && viewsMatchSource(current.sourceContentHash, onDiskHash)) {
+    // Views from before balloons, or before annotations could follow the model, are redrawn
+    // once to allow them.
+    const complete = current?.views.every(
+      (view) => view.places && (!partDocument.assembly || view.itemMap || (view.kind && view.kind !== "standard")),
+    );
+    if (current && hasStandardViews && complete && !hasOldViewDirections(current) && viewsMatchSource(current.sourceContentHash, onDiskHash)) {
       const sourceStamp = path ? (await statAtPath(path)) ?? undefined : undefined;
       if (!isCurrent()) return;
       useDocumentStore.getState().setDrawingSheet({ ...current, sourcePart: linkedPart, sourceStamp });
@@ -297,23 +319,29 @@ export async function runUpdateViews(): Promise<void> {
       showToast(`${label} has no geometry to project`, 5000);
       return;
     }
-    const placed = withDrawingViewPositions(sheet, refreshed.views);
+    const turned = hasOldViewDirections(sheet);
+    const redrawn = withDrawingViewPositions(sheet, refreshed.views);
+    const placed = withDrawingViewPositions(redrawn, settleViews(sheet, redrawn, sheetFrame(sheet)));
+    const { sheet: attached, lost } = reattachAnnotations(sheet, placed, turned);
 
     // Re-stamp the part file we just re-projected from: the new cache matches what is on
     // disk *now*, so the out-of-date indicator clears the moment the views are refreshed.
     const sourceStamp = path ? (await statAtPath(path)) ?? undefined : undefined;
     if (!isCurrent()) return;
     useDocumentStore.getState().setDrawingSheet({
-      ...placed,
+      ...attached,
       ...refreshedPartsList(sheet, source),
-      balloons: placed.balloons && reattachBalloons(placed.balloons, refreshed.views),
+      balloons: attached.balloons && reattachBalloons(attached.balloons, attached.views),
       mainDirection: refreshed.mainDirection,
       sourcePart: linkedPart,
       sourceStamp,
       sourceContentHash: onDiskHash,
     });
-    if (hasOldViewDirections(sheet)) {
-      showToast("Views now face the right way — check the dimensions and details on them", 9000);
+    const missing = lost > 0 ? `Marked red: ${lost} dimension${lost === 1 ? " or note whose place is" : "s or notes whose places are"} gone` : "";
+    if (turned) {
+      showToast(`Views now face the right way — check the details on them. ${missing}`.trim(), 9000);
+    } else if (missing) {
+      showToast(`Views updated. ${missing}`, 9000);
     } else {
       showToast("Views updated");
     }
@@ -395,6 +423,7 @@ export async function runCreateSectionView(
       originY: projected.originY,
       hatchPaths: projected.hatchPaths,
       itemMap: projected.itemMap,
+      places: projected.places,
       section: {
         ...cut,
         sourceViewId: sourceView.id,
@@ -408,9 +437,7 @@ export async function runCreateSectionView(
     if (link) newView[link.axis] = link.coordinate;
 
     if (!isCurrent()) return;
-    useDocumentStore.getState().addDrawingView(newView, refreshedPartsList(sheet, source));
-    useDrawingToolStore.getState().resetPicking();
-    showToast("Section view created");
+    addWhereFree(sheet, newView, "Section view created", refreshedPartsList(sheet, source));
   } catch (error) {
     showToast(`Section view failed: ${error instanceof Error ? error.message : "unknown error"}`, 6000);
   }
@@ -435,19 +462,18 @@ export function runCreateDetailView(sourceView: DrawingViewData, cx: number, cy:
     label: `DETAIL ${letter}`,
     projection: sourceView.projection,
     kind: "detail",
-    x: sourceView.x + (sourceView.width * sourceView.scale) / 2 + radius * scale + 30,
-    y: sourceView.y,
+    ...positionDerivedView(sourceView, { width: radius * 2, height: radius * 2, scale }, "horizontal"),
     scale,
     visiblePaths: sourceView.visiblePaths,
     hiddenPaths: sourceView.hiddenPaths,
     width: radius * 2,
     height: radius * 2,
     itemMap: sourceView.itemMap,
+    places: sourceView.places,
     detailOf: { sourceViewId: sourceView.id, cx, cy, radius, sourceHeight: sourceView.height },
   };
 
-  useDocumentStore.getState().addDrawingView(newView);
-  useDrawingToolStore.getState().resetPicking();
+  addWhereFree(sheet, newView, "Detail view created");
 }
 
 function nextDerivedLetter(sheet: DrawingSheetData, kind: DrawingViewData["kind"]): string {
@@ -477,8 +503,7 @@ export function runCreateCropView(
     label: `CROP ${letter}`,
     projection: sourceView.projection,
     kind: "crop",
-    x: sourceView.x + sourceView.width * sourceView.scale + crop.width * sourceView.scale / 2 + 30,
-    y: sourceView.y,
+    ...positionDerivedView(sourceView, { ...crop, scale: sourceView.scale }, "horizontal"),
     scale: sourceView.scale,
     visiblePaths: sourceView.visiblePaths,
     hiddenPaths: sourceView.hiddenPaths,
@@ -489,6 +514,7 @@ export function runCreateCropView(
     threadPaths: sourceView.threadPaths,
     holeTargets: sourceView.holeTargets,
     itemMap: sourceView.itemMap,
+    places: sourceView.places,
     cropOf: {
       sourceViewId: sourceView.id,
       ...crop,
@@ -497,9 +523,7 @@ export function runCreateCropView(
     },
   };
 
-  useDocumentStore.getState().addDrawingView(newView);
-  useDrawingToolStore.getState().resetPicking();
-  useGeometryStore.getState().showToast("Crop view created");
+  addWhereFree(sheet, newView, "Crop view created");
 }
 
 /**
@@ -523,8 +547,7 @@ export function runCreateBrokenView(
     label: `BROKEN ${letter}`,
     projection: sourceView.projection,
     kind: "broken",
-    x: sourceView.x + sourceView.width * sourceView.scale + 40,
-    y: sourceView.y,
+    ...positionDerivedView(sourceView, sourceView, "horizontal"),
     scale: sourceView.scale,
     visiblePaths: sourceView.visiblePaths,
     hiddenPaths: sourceView.hiddenPaths,
@@ -535,6 +558,7 @@ export function runCreateBrokenView(
     threadPaths: sourceView.threadPaths,
     holeTargets: sourceView.holeTargets,
     itemMap: sourceView.itemMap,
+    places: sourceView.places,
     brokenOf: {
       sourceViewId: sourceView.id,
       orientation,
@@ -544,9 +568,7 @@ export function runCreateBrokenView(
     },
   };
 
-  useDocumentStore.getState().addDrawingView(newView);
-  useDrawingToolStore.getState().resetPicking();
-  useGeometryStore.getState().showToast("Broken view created");
+  addWhereFree(sheet, newView, "Broken view created");
 }
 
 /**
@@ -609,9 +631,7 @@ export async function runCreateAuxiliaryView(
     };
 
     if (!isCurrent()) return;
-    useDocumentStore.getState().addDrawingView(newView, refreshedPartsList(sheet, source));
-    useDrawingToolStore.getState().resetPicking();
-    showToast("Auxiliary view created");
+    addWhereFree(sheet, newView, "Auxiliary view created", refreshedPartsList(sheet, source));
   } catch (error) {
     showToast(`Auxiliary view failed: ${error instanceof Error ? error.message : "unknown error"}`, 6000);
   }
@@ -671,6 +691,7 @@ export async function runCreateProjectedView(
       threadPaths: targetGeometry.threadPaths,
       holeTargets: targetGeometry.holeTargets,
       itemMap: targetGeometry.itemMap,
+      places: targetGeometry.places,
     };
 
     if (!isCurrent()) return;

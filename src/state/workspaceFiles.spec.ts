@@ -166,7 +166,7 @@ describe("drawing source workflow", () => {
     const text = partText();
     useWorkspaceStore.getState().newDocument("drawing");
     const sheet = useDocumentStore.getState().document.drawing!;
-    const views = [{ kind: "standard", id: "standard-view" }] as typeof sheet.views;
+    const views = [{ kind: "standard", id: "standard-view", places: { origin: [0, 0], names: [], list: [] } }] as unknown as typeof sheet.views;
     useDocumentStore.getState().setDrawingSheet({
       ...sheet,
       sourcePart: { fileName: "existing.mabucad", path: openPath },

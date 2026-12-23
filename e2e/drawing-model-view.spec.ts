@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -291,6 +291,58 @@ test("zoomed and panned drawing picks create real dimensions and view alignment 
   const undone = await savedSheet(page);
   expect(undone.views).toEqual(sheet.views);
   expect(undone.dimensions).toEqual(sheet.dimensions);
+});
+
+test("a new section finds its own place, and dimensions follow the changed part", async ({ page, baseURL }, testInfo) => {
+  test.setTimeout(120_000);
+  await enforceCsp(page, baseURL, SHIPPED_CSP);
+  await page.goto("/");
+  const partPath = await buildAndSavePart(page);
+  await insertModelViews(page, partPath);
+  await expect(page.getByTestId("geometry-status")).toContainText(/Inserted view of/i, { timeout: 60_000 });
+  const front = (await savedSheet(page)).views[0]!;
+  await page.getByTestId("ribbon").getByRole("tab", { name: "Drawing" }).click();
+  await addProjectedView(page, front.id, "left", partPath);
+
+  // Between the two upright edges, each clicked at another height.
+  const rect = await page.locator(`svg[data-view-id="${front.id}"]`).evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  await ribbonButton(page, "Smart Dimension").click();
+  await page.mouse.move(rect.x + 2, rect.y + rect.height * 0.3);
+  await expect(page.getByTestId("pick-preview").locator("line")).toHaveCount(1);
+  await page.mouse.click(rect.x + 2, rect.y + rect.height * 0.3);
+  await page.mouse.click(rect.x + rect.width - 2, rect.y + rect.height * 0.7);
+  await expect(page.locator("[data-drawing-dimension] text")).toHaveText(front.width.toFixed(2));
+  await page.keyboard.press("Escape");
+
+  await ribbonButton(page, "Section").click();
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  const sectionChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Create section view", exact: true }).click();
+  await (await sectionChooser).setFiles(partPath);
+  await expect(page.getByTestId("geometry-status")).toContainText(/Section view created/i, { timeout: 60_000 });
+  const { views } = await savedSheet(page);
+  const [section, left] = [views.find(({ kind }) => kind === "section")!, views.find(({ projection }) => projection === "left")!];
+  const apart = (a: typeof left, b: typeof left) =>
+    Math.abs(a.x - b.x) > ((a.width + b.width) * a.scale) / 2 || Math.abs(a.y - b.y) > ((a.height + b.height) * a.scale) / 2;
+  expect(apart(section, left) && apart(section, front)).toBe(true);
+
+  // The part grows by 10 mm on its right.
+  const part = JSON.parse(readFileSync(partPath, "utf8")) as SavedDocument;
+  const [sketch] = Object.values(part.sketches);
+  const edge = Math.max(...sketch!.points.map(({ x }) => x));
+  for (const point of sketch!.points) if (Math.abs(point.x - edge) < 1e-6) point.x += 10;
+  const changed = testInfo.outputPath("changed.mabucad");
+  writeFileSync(changed, JSON.stringify(part));
+  const updateChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Update Views" }).first().click();
+  await (await updateChooser).setFiles(changed);
+  await expect(page.getByTestId("geometry-status")).toContainText(/Views updated/i, { timeout: 60_000 });
+  await expect(page.locator("[data-drawing-dimension] text")).toHaveText((front.width + 10).toFixed(2));
+  await expect(page.locator("[data-lost]")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("drawing-followed.png") });
 });
 
 test("horizontal sections and horizontal-axis auxiliary views start in their source column", async ({ page, baseURL }) => {

@@ -7,6 +7,38 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Dimensions follow the part, views find their place (v0.42.0)
+
+### Added
+- **Dimensions, ordinates, hole callouts, datums, tolerances, surface finish and weld symbols
+  are attached to the model.** Change the part, run Update Views, and they move with the
+  corner, edge, hole or bore they were put on; dimensions show the new value.
+- What was attached to something that is gone turns **red**, on paper too, and a dimension
+  gets a question mark behind its old value. Update Views says how many there are. They
+  recover if the geometry comes back.
+- **Edges can be dimensioned**, not only corners: click two parallel edges, or an edge and a
+  hole, for the distance square to the edge. The outline of a bore or shaft seen from the
+  side counts as an edge, so its diameter can be dimensioned there.
+- While a dimension or symbol tool is active, the place a click would take is highlighted.
+- **New section, auxiliary, detail, crop and broken views find a free place**, clear of other
+  views, dimensions, tables and the title block, and in line with their source where there is
+  room. A message says when a view had to stand apart or the sheet is full.
+
+### Changed
+- Views that a change of the part makes grow into each other are moved apart. Views placed
+  over each other by hand stay.
+- A new dimension line is drawn outside the view, clear of earlier ones, and a view's label
+  moves below the dimensions under it.
+
+### Fixed
+- Joints inside a circle seen from the side, and centres of very short arcs, could be picked
+  as if they were corners and holes.
+
+### Existing drawings
+- The first Update Views attaches older dimensions and symbols that still lie exactly on the
+  model. If the part has changed since, dimensions that no longer fit turn red: delete those
+  and draw them again. **Run Update Views before changing the part** to keep them all.
+
 ## 2026-12-23 — Drawing views face the right way (v0.41.0)
 
 ### Fixed

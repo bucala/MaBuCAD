@@ -1,6 +1,7 @@
 import { drawProjection, FaceFinder, makeBaseBox, ProjectionCamera } from "replicad";
 import type { AnyShape, Face, PlaneName, Wire } from "replicad";
 
+import { transformToMatrix } from "@/assembly/transforms";
 import { resolveTapDrill } from "@/data/holeResolution";
 import type { TappedStandardId } from "@/data/holeStandards";
 import type { Sketch } from "@/sketch/types";
@@ -9,16 +10,19 @@ import type {
   DrawingHoleCalloutMetadata,
   DrawingHoleTargetData,
   DrawingItemMap,
+  DrawingPlaces,
   ScreenAxis,
   StandardProjectionKind,
 } from "@/types/document";
 
 import type { AssembledModel } from "./assemblyShape";
+import { partOf } from "./componentLoader";
 import { fitCircle } from "./drawingGeometry";
 import { buildItemMap } from "./itemMap";
 import { initKernel } from "./occ";
-import { getCurrentShape, rebuildDocumentSync } from "./rebuild";
+import { getCurrentShape, rebuildDocumentSync, type Solid } from "./rebuild";
 import { sectionAxes, viewAxes, type SectionCut, type ViewAxes } from "./viewAxes";
+import { buildPlaces, type PlacedSolid } from "./viewPlaces";
 
 /** One projected view's geometry, in the part's own millimetre space, shifted to land at
  * (0, 0) — see `projectOne`'s own doc comment for why — with `originX`/`originY`
@@ -42,6 +46,8 @@ export interface ProjectedGeometry {
   holeTargets?: DrawingHoleTargetData[];
   /** Where each component is seen, for a view of an assembly. */
   itemMap?: DrawingItemMap;
+  /** What annotations can hold on to; absent when there are no named faces to tell it by. */
+  places?: DrawingPlaces;
 }
 
 export type ProjectedViews = Record<StandardProjectionKind, ProjectedGeometry>;
@@ -65,6 +71,13 @@ function flattenPaths(paths: string[] | string[][]): string[] {
   return paths.flatMap((path) => (Array.isArray(path) ? path : [path]));
 }
 
+/** What the views are drawn from: one shape, and the bodies in it by name. */
+interface DrawnModel {
+  shape: AnyShape;
+  parts?: AssembledModel["parts"];
+  bodies?: readonly PlacedSolid[];
+}
+
 /**
  * Projects one view and normalises it into the shape used by `types/document.ts`'s
  * `DrawingViewData`.
@@ -78,7 +91,7 @@ function flattenPaths(paths: string[] | string[][]): string[] {
  * need it — mapping a click on the view back to the part's real world space.
  */
 function projectOne(
-  { shape, parts }: { shape: AnyShape; parts?: AssembledModel["parts"] },
+  { shape, parts, bodies }: DrawnModel,
   axes: ViewAxes,
 ): ProjectedGeometry {
   const { visible, hidden } = drawProjection(shape, cameraFor(axes));
@@ -97,6 +110,7 @@ function projectOne(
     originX: minX,
     originY: minY,
     itemMap: parts && buildItemMap(parts, axes, { originX: minX, originY: minY, width, height }),
+    places: bodies && buildPlaces(bodies, axes, { originX: minX, originY: minY }),
   };
 }
 
@@ -133,13 +147,19 @@ function rebuildPartShape(
   document: CadDocument,
   sketches: Record<string, Sketch>,
   assembled?: AssembledModel,
-): { shape: AnyShape; parts?: AssembledModel["parts"]; errors: Record<string, string> } | null {
-  if (assembled) return { ...assembled, errors: {} };
+): (DrawnModel & { errors: Record<string, string> }) | null {
+  if (assembled) {
+    const bodies = assembled.parts.flatMap(({ mesh, componentId, transform }) => {
+      const solid = partOf(mesh)?.solid;
+      return solid ? [{ solid, component: componentId, matrix: transformToMatrix(transform) }] : [];
+    });
+    return { ...assembled, bodies: bodies.length > 0 ? bodies : undefined, errors: {} };
+  }
   const built = document.features.slice(0, document.rollbackIndex);
   const result = rebuildDocumentSync(built, sketches);
   const shape = getCurrentShape();
   if (!result.mesh || !shape) return null;
-  return { shape: shape as unknown as AnyShape, errors: result.errors };
+  return { shape: shape as unknown as AnyShape, bodies: [{ solid: shape as Solid }], errors: result.errors };
 }
 
 /** One Hole Wizard feature reduced to what view projection needs: the radius the kernel
@@ -475,7 +495,7 @@ function faceHatchPath(face: Face, camera: ProjectionCamera, minX: number, minY:
 }
 
 function cutAndProjectSection(
-  { shape, parts }: { shape: AnyShape; parts?: AssembledModel["parts"] },
+  { shape, parts, bodies }: DrawnModel,
   source: ViewAxes,
   cut: SectionCut,
 ): SectionGeometry {
@@ -519,6 +539,7 @@ function cutAndProjectSection(
     originY: minY,
     hatchPaths,
     itemMap: parts && buildItemMap(parts, axes, { originX: minX, originY: minY, width, height }, cut),
+    places: bodies && buildPlaces(bodies, axes, { originX: minX, originY: minY }, cut),
   };
 }
 

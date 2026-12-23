@@ -43,6 +43,22 @@ function pathEndpoints(d: string): Point[] {
   return points;
 }
 
+/** The straight pieces of a path, the one that closes it included. */
+function pathLines(d: string): [Point, Point][] {
+  const lines: [Point, Point][] = [];
+  let start: Point | null = null;
+  let last: Point | null = null;
+  for (const [command] of d.matchAll(/[MLQCAZ][^MLQCAZ]*/gi)) {
+    const closing = /^Z/i.test(command);
+    const end: Point | null | undefined = closing ? start : pathEndpoints(command)[0];
+    if (!end) continue;
+    if (last && (closing || /^L/i.test(command))) lines.push([last, end]);
+    if (/^M/i.test(command)) start = end;
+    last = end;
+  }
+  return lines;
+}
+
 /**
  * Fits a circle to a projected path's own sampled endpoints, if it's circular enough —
  * every point roughly equidistant from their shared centroid — or `null` if it isn't.
@@ -70,6 +86,10 @@ export function fitCircle(d: string): { cx: number; cy: number; r: number } | nu
   if (meanRadius < 1e-6) return null;
   const maxDeviation = Math.max(...radii.map((r) => Math.abs(r - meanRadius)));
   if (maxDeviation > meanRadius * 0.02) return null;
+  // The ends of a short arc are equally far from their middle too; only half a circle or
+  // more has its centre there.
+  const drawnRadius = Number(d.match(/[Aa]\s*([\d.eE+-]+)/)?.[1]);
+  if (Math.abs(drawnRadius - meanRadius) > meanRadius * 0.02) return null;
 
   return { cx, cy, r: meanRadius };
 }
@@ -170,7 +190,7 @@ export function isViewPointVisible(view: DrawingViewData, point: Point): boolean
  * factor), a similarity that preserves nearest-point relationships, so converting `a`/`b`
  * to sheet-mm first and projecting there gives the same result as projecting in raw path
  * space and converting afterward. */
-function nearestPointOnSegment(a: Point, b: Point, point: Point): Point {
+export function nearestPointOnSegment(a: Point, b: Point, point: Point): Point {
   const abx = b.x - a.x;
   const aby = b.y - a.y;
   const lengthSq = abx * abx + aby * aby;
@@ -220,12 +240,7 @@ export function nearestVertex(
 
     for (const d of [...view.visiblePaths, ...view.hiddenPaths]) {
       const raw = pathEndpoints(d);
-      const closed = /Z/i.test(d) && raw.length > 1;
-      const edges: [Point, Point][] = [];
-      for (let index = 0; index < raw.length - 1; index += 1) edges.push([raw[index], raw[index + 1]]);
-      if (closed) edges.push([raw[raw.length - 1], raw[0]]);
-
-      for (const [a, b] of edges) {
+      for (const [a, b] of pathLines(d)) {
         if (!isViewPointVisible(view, a) || !isViewPointVisible(view, b)) continue;
         const sheetA = viewPointToSheet(view, a);
         const sheetB = viewPointToSheet(view, b);

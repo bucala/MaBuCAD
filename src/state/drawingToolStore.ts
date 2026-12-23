@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import type { ProjectedViews } from "@/kernel/drawingProjection";
+import type { PickedPlace } from "@/kernel/placePicking";
 import type { DrawingItem, DrawingSourceStamp, ScreenAxis } from "@/types/document";
 
 /** Insert Model View: every direction is already projected (cheap — `rebuildAndProjectPart`
@@ -129,16 +130,16 @@ interface DrawingToolStore {
    * before the first pick, and reset to `null` again once the second pick commits the
    * dimension (so the tool stays armed for the next one, matching a sketch's own Smart
    * Dimension not disarming after a single use). */
-  dimensionFirstPoint: { viewId: string; x: number; y: number } | null;
-  pickDimensionFirstPoint: (viewId: string, x: number, y: number) => void;
+  dimensionFirstPoint: PickedPlace | null;
+  pickDimensionFirstPoint: (place: PickedPlace) => void;
 
   /** Ordinate: the shared datum every point in the current chain measures from, plus which
    * chain (once started) further picks append to and along which axis. `null` fields mean
    * "chain not started yet" — the very next pick becomes the datum. */
-  ordinateDatum: { viewId: string; x: number; y: number } | null;
+  ordinateDatum: PickedPlace | null;
   ordinateChainId: string | null;
   ordinateAxis: "x" | "y" | null;
-  pickOrdinateDatum: (viewId: string, x: number, y: number) => void;
+  pickOrdinateDatum: (place: PickedPlace) => void;
   startOrdinateChain: (chainId: string, axis: "x" | "y") => void;
 
   /** Common exit for every armed tool — a confirm, a cancel, Escape, or switching away all
@@ -248,12 +249,12 @@ export const useDrawingToolStore = create<DrawingToolStore>((set) => ({
   setBrokenOrientation: (orientation) => set({ brokenOrientation: orientation }),
 
   dimensionFirstPoint: null,
-  pickDimensionFirstPoint: (viewId, x, y) => set({ dimensionFirstPoint: { viewId, x, y } }),
+  pickDimensionFirstPoint: (place) => set({ dimensionFirstPoint: place }),
 
   ordinateDatum: null,
   ordinateChainId: null,
   ordinateAxis: null,
-  pickOrdinateDatum: (viewId, x, y) => set({ ordinateDatum: { viewId, x, y }, ordinateChainId: null, ordinateAxis: null }),
+  pickOrdinateDatum: (place) => set({ ordinateDatum: place, ordinateChainId: null, ordinateAxis: null }),
   startOrdinateChain: (chainId, axis) => set({ ordinateChainId: chainId, ordinateAxis: axis }),
 
   resetPicking: () => set({ tool: "select", ...PICKING_RESET }),

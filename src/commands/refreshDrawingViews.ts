@@ -68,6 +68,7 @@ const cacheOf = (from: ProjectedGeometry | DrawingViewData) => ({
   threadPaths: from.threadPaths,
   holeTargets: from.holeTargets,
   itemMap: from.itemMap,
+  places: from.places,
 });
 
 /**
@@ -155,13 +156,14 @@ async function refreshDerived(
   const { width, height, ...lines } = cacheOf(parent);
 
   if (view.detailOf) {
-    const { visiblePaths, hiddenPaths, itemMap } = lines;
+    const { visiblePaths, hiddenPaths, itemMap, places } = lines;
     const { cx, cy } = view.detailOf;
     return {
       ...view,
       visiblePaths,
       hiddenPaths,
       itemMap,
+      places,
       detailOf: { ...view.detailOf, cx: cx + dx, cy: cy + dy, sourceHeight: height },
     };
   }

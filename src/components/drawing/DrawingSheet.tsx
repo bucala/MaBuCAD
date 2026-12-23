@@ -8,8 +8,10 @@ import { DEFAULT_PROJECTION_METHOD, alignmentLinkFor } from "@/commands/drawingV
 import { nearestHoleTarget } from "@/commands/holeCallout";
 import { useTranslation } from "@/i18n/useTranslation";
 import { statAtPath } from "@/io/files";
-import { nearestVertex, sheetPointFromClientRect, viewScaleFor } from "@/kernel/drawingGeometry";
+import { labelDrop } from "@/commands/freePlace";
+import { sheetPointFromClientRect, sheetPointToView, viewScaleFor } from "@/kernel/drawingGeometry";
 import { itemAt } from "@/kernel/itemMap";
+import { centred, measureBetween, pickPlace, placeAt, type PickedPlace } from "@/kernel/placePicking";
 import { viewsAreStale } from "@/kernel/drawingStaleness";
 import { hasOldViewDirections, isSquareView, lineOfCut, viewAxes } from "@/kernel/viewAxes";
 import { useDocumentStore } from "@/state/documentStore";
@@ -18,7 +20,7 @@ import { useGeometryStore } from "@/state/geometryStore";
 import { DEFAULT_SHEET_FORMAT_ID, useTemplateStore } from "@/state/templateStore";
 import { paperDimensions } from "@/types/drawingTemplates";
 import type { BorderTemplate, SheetFormat, TitleBlockField, TitleBlockTemplate } from "@/types/drawingTemplates";
-import type { DrawingNoteData, DrawingViewData, StandardProjectionKind } from "@/types/document";
+import type { DrawingDimensionData, DrawingNoteData, DrawingViewData, StandardProjectionKind } from "@/types/document";
 
 import { AuxiliaryOverlay } from "./AuxiliaryOverlay";
 import { BalloonView } from "./BalloonAnnotations";
@@ -29,6 +31,7 @@ import { DimensionView, OrdinateChainView } from "./DimensionAnnotations";
 import styles from "./DrawingSheet.module.css";
 import { HoleCalloutView } from "./HoleCalloutAnnotations";
 import { ModelViewOrientationDialog } from "./ModelViewOrientationDialog";
+import { PickPreview } from "./PickPreview";
 import { ProjectedViewOverlay } from "./ProjectedViewOverlay";
 import { SectionOverlay } from "./SectionOverlay";
 import { DatumView, GdtView, SurfaceFinishView } from "./SymbolAnnotations";
@@ -62,12 +65,62 @@ const PICKING_TOOLS = new Set([
 ]);
 
 /** The subset of `PICKING_TOOLS` that reads the click straight off the background sheet
- * (`sheetPointFromEvent` plus, for the vertex-snapping ones, `nearestVertex` search across
+ * (`sheetPointFromEvent` plus, for the vertex-snapping ones, `pickPlace` search across
  * every view at once) rather than picking a specific view the way Section/Detail/Projected
  * do — `PlacedView` must not render its own interactive rect for these, or a click over any
  * view's bounding box would claim the click for "select this view" before it ever reaches
  * `handleBackgroundClick`. */
 const PASSTHROUGH_TOOLS = new Set(["note", "hole-callout", "datum", "gdt", "surface-finish", "weld", "balloon", "smart-dimension", "ordinate"]);
+
+/** Tools that pick places on the model, and show beforehand which one a click would take. */
+const PLACE_TOOLS = new Set(["datum", "gdt", "surface-finish", "weld", "smart-dimension", "ordinate"]);
+
+/** Sheet mm between what is measured and a new dimension's line. */
+const DIMENSION_DISTANCE = 8;
+
+/** Puts a new dimension's line outside its view, on the side what it measures is nearer to
+ * and clear of the dimensions already there; a slanted one just beside what it measures. */
+function besideView(
+  view: DrawingViewData,
+  { kind, x1, y1, x2, y2 }: Pick<DrawingDimensionData, "kind" | "x1" | "y1" | "x2" | "y2">,
+  others: readonly DrawingDimensionData[],
+): { offsetX: number; offsetY: number } {
+  if (kind === "linear") {
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const [nx, ny] = [(y2 - y1) / length, -(x2 - x1) / length];
+    const out = nx * ((x1 + x2) / 2 - view.x) + ny * ((y1 + y2) / 2 - view.y);
+    const distance = (Math.abs(out) > 0.01 ? out : -ny) < 0 ? -DIMENSION_DISTANCE : DIMENSION_DISTANCE;
+    return { offsetX: nx * distance, offsetY: ny * distance };
+  }
+  const level = kind === "horizontal";
+  const at = level ? y1 : x1;
+  const middle = level ? view.y : view.x;
+  const half = ((level ? view.height : view.width) * view.scale) / 2;
+  const [from, to] = (level ? [x1, x2] : [y1, y2]).sort((a, b) => a - b) as [number, number];
+  // Through the middle either side will do: above, or to the left.
+  const side = at - middle > 0.01 ? 1 : -1;
+  const taken = others
+    .filter((other) => other.kind === kind && other.parentViewId === view.id)
+    .filter((other) => {
+      const [a, b] = level ? [other.x1, other.x2] : [other.y1, other.y2];
+      return Math.min(a, b) < to - 0.01 && Math.max(a, b) > from + 0.01;
+    })
+    .map((other) => (level ? other.y1 + other.offsetY : other.x1 + other.offsetX));
+  let line = middle + side * (half + DIMENSION_DISTANCE);
+  while (taken.some((other) => Math.abs(other - line) < DIMENSION_DISTANCE - 0.01)) line += side * DIMENSION_DISTANCE;
+  return level ? { offsetX: 0, offsetY: line - at } : { offsetX: line - at, offsetY: 0 };
+}
+
+/** Which way an ordinate chain runs: square to an edge if one was picked, otherwise the way
+ * its first two points are further apart. */
+function ordinateAxisBetween(a: PickedPlace, b: PickedPlace): "x" | "y" {
+  const [start, end] = a.line ?? b.line ?? [];
+  if (start && end) {
+    if (Math.abs(start.x - end.x) < 1e-3) return "x";
+    if (Math.abs(start.y - end.y) < 1e-3) return "y";
+  }
+  return Math.abs(b.x - a.x) >= Math.abs(b.y - a.y) ? "x" : "y";
+}
 
 /** px per sheet-mm the outer sheet `<svg>` is rendered at — every drag handler in this
  * file (views, notes) converts screen-pixel deltas back to sheet-mm by dividing by this. */
@@ -122,7 +175,7 @@ function brokenMarkPath(orientation: "horizontal" | "vertical", at: number, from
 /** One placed view's actual projected geometry: visible edges solid, hidden edges dashed,
  * labelled underneath. A Detail view crops this same rendering to a circle via `detailOf`
  * — see its own doc comment in `types/document.ts` for the coordinate space it's in. */
-function View({ view }: { view: DrawingViewData }) {
+function View({ view, labelDrop }: { view: DrawingViewData; labelDrop: number }) {
   const width = view.width * view.scale;
   const height = view.height * view.scale;
   const x = view.x - width / 2;
@@ -208,7 +261,7 @@ function View({ view }: { view: DrawingViewData }) {
           a Detail view's viewBox only spans its own small crop radius, which would make
           any font-size fixed in that space (this label's included) balloon or shrink with
           the crop/scale instead of reading consistently across every view on the sheet. */}
-      <text x={view.x} y={y + height + 16} textAnchor="middle" className={styles.viewLabel}>
+      <text x={view.x} y={y + height + 16 + labelDrop} textAnchor="middle" className={styles.viewLabel}>
         {view.label}
       </text>
     </>
@@ -222,12 +275,13 @@ function View({ view }: { view: DrawingViewData }) {
  *
  * While one of the vertex-snapping annotation tools is armed (`passthrough`), neither
  * overlay renders at all: those tools search every view's vertices at once
- * (`kernel/drawingGeometry.ts`'s `nearestVertex`), not "whichever view's rect the click
+ * (`kernel/placePicking.ts`'s `pickPlace`), not "whichever view's rect the click
  * happened to land on", so the click needs to reach `DrawingSheet`'s own background handler
  * un-intercepted rather than being claimed by this view first.
  */
 function PlacedView({
   view,
+  labelDrop,
   selected,
   active,
   pickable,
@@ -238,6 +292,7 @@ function PlacedView({
   onToggleActive,
 }: {
   view: DrawingViewData;
+  labelDrop: number;
   selected: boolean;
   active: boolean;
   pickable: boolean;
@@ -256,7 +311,7 @@ function PlacedView({
 
   return (
     <g>
-      <View view={view} />
+      <View view={view} labelDrop={labelDrop} />
       {passthrough ? null : pickable ? (
         <rect
           x={x}
@@ -1025,9 +1080,15 @@ export function DrawingSheet() {
    * reattach rule from `DrawingViewData`'s "bound annotations" doc comment. Missing the
    * snap (dropped over empty space) just moves the anchor and leaves any existing binding
    * alone, rather than unbinding on a merely-imprecise drag. */
-  const anchorMovePatch = (x: number, y: number): { anchorX: number; anchorY: number; parentViewId?: string } => {
-    const vertex = nearestVertex(views, { x, y }, PICK_TOLERANCE);
-    return vertex ? { anchorX: vertex.x, anchorY: vertex.y, parentViewId: vertex.viewId } : { anchorX: x, anchorY: y };
+  const anchorMovePatch = (x: number, y: number) => {
+    const picked = pickPlace(views, { x, y }, PICK_TOLERANCE);
+    return {
+      anchorX: picked?.x ?? x,
+      anchorY: picked?.y ?? y,
+      ...(picked && { parentViewId: picked.viewId }),
+      place: picked?.ref,
+      lost: undefined,
+    };
   };
 
   const selectAnnotation = (
@@ -1291,7 +1352,9 @@ export function DrawingSheet() {
       if (!local) return;
       const match = nearestHoleTarget(views, local, PICK_TOLERANCE);
       if (!match) return;
+      const view = views.find(({ id: viewId }) => viewId === match.viewId)!;
       const id = addDrawingHoleCallout({
+        place: placeAt(view, sheetPointToView(view, match))?.ref,
         parentViewId: match.viewId,
         sourceTargetId: match.target.id,
         anchorX: match.x,
@@ -1330,8 +1393,9 @@ export function DrawingSheet() {
     if (tool === "datum" || tool === "gdt" || tool === "surface-finish" || tool === "weld") {
       const local = sheetPointFromEvent(event);
       if (!local) return;
-      const vertex = nearestVertex(views, local, PICK_TOLERANCE);
+      const vertex = pickPlace(views, local, PICK_TOLERANCE);
       const anchor = vertex ?? local;
+      const place = vertex?.ref;
       // No nearby geometry: still place the symbol at the raw click, leadered to itself —
       // a symbol with no valid feature to reference isn't a case worth blocking on.
       const label = { x: anchor.x + 10, y: anchor.y - 10 };
@@ -1350,6 +1414,7 @@ export function DrawingSheet() {
           labelX: label.x,
           labelY: label.y,
           parentViewId,
+          place,
         });
         selectAnnotation("datum", id);
       } else if (tool === "gdt") {
@@ -1362,6 +1427,7 @@ export function DrawingSheet() {
           labelX: label.x,
           labelY: label.y,
           parentViewId,
+          place,
         });
         selectAnnotation("gdt", id);
       } else if (tool === "surface-finish") {
@@ -1372,6 +1438,7 @@ export function DrawingSheet() {
           labelX: label.x,
           labelY: label.y,
           parentViewId,
+          place,
         });
         selectAnnotation("surfaceFinish", id);
       } else {
@@ -1385,6 +1452,7 @@ export function DrawingSheet() {
           allAround: false,
           fieldWeld: false,
           parentViewId,
+          place,
         });
         selectAnnotation("weld", id);
       }
@@ -1398,28 +1466,23 @@ export function DrawingSheet() {
       // The second pick is restricted to the first point's own view: a dimension's value is
       // converted with one view's scale, so a cross-view span would silently report a wrong
       // number (two views can carry different scales, e.g. a 2:1 Detail next to its source).
-      const vertex = nearestVertex(views, local, PICK_TOLERANCE, dimensionFirstPoint?.viewId);
-      if (!vertex) return;
+      const picked = pickPlace(views, local, PICK_TOLERANCE, dimensionFirstPoint?.viewId);
+      if (!picked) return;
+      const place = centred(picked);
       if (!dimensionFirstPoint) {
-        pickDimensionFirstPoint(vertex.viewId, vertex.x, vertex.y);
+        pickDimensionFirstPoint(place);
         return;
       }
-      const scale = viewScaleFor(views, dimensionFirstPoint.viewId);
-      const dx = vertex.x - dimensionFirstPoint.x;
-      const dy = vertex.y - dimensionFirstPoint.y;
-      // Picking the same vertex twice would commit a zero-length "dimension" — ignore it.
-      if (Math.hypot(dx, dy) < 1e-6) return;
-      const value = Math.hypot(dx, dy) / scale;
+      const measured = measureBetween(dimensionFirstPoint, place, viewScaleFor(views, place.viewId));
+      if (!measured) {
+        useGeometryStore.getState().showToast("No distance to measure there: pick two different places or parallel edges", 4000);
+        return;
+      }
       addDrawingDimension({
-        kind: Math.abs(dx) < 1e-6 ? "vertical" : Math.abs(dy) < 1e-6 ? "horizontal" : "linear",
-        x1: dimensionFirstPoint.x,
-        y1: dimensionFirstPoint.y,
-        x2: vertex.x,
-        y2: vertex.y,
-        value,
-        offsetX: 0,
-        offsetY: -8,
-        parentViewId: vertex.viewId,
+        ...measured,
+        ...besideView(views.find(({ id }) => id === place.viewId)!, measured, dimensions),
+        ends: [dimensionFirstPoint.ref ?? null, place.ref ?? null],
+        parentViewId: place.viewId,
       });
       // `setTool` re-arming its own current tool clears `dimensionFirstPoint` (see
       // `drawingToolStore.ts`) without leaving "select" — stays armed for the next
@@ -1431,31 +1494,30 @@ export function DrawingSheet() {
     if (tool === "ordinate") {
       const local = sheetPointFromEvent(event);
       if (!local) return;
-      const vertex = nearestVertex(views, local, PICK_TOLERANCE, ordinateDatum?.viewId);
-      if (!vertex) return;
+      const picked = pickPlace(views, local, PICK_TOLERANCE, ordinateDatum?.viewId);
+      if (!picked) return;
+      const vertex = centred(picked);
       if (!ordinateDatum) {
-        pickOrdinateDatum(vertex.viewId, vertex.x, vertex.y);
+        pickOrdinateDatum(vertex);
         return;
       }
-      if (Math.hypot(vertex.x - ordinateDatum.x, vertex.y - ordinateDatum.y) < 1e-6) return;
-      const scale = viewScaleFor(views, vertex.viewId);
-      if (!ordinateChainId || !ordinateAxis) {
-        const dx = Math.abs(vertex.x - ordinateDatum.x);
-        const dy = Math.abs(vertex.y - ordinateDatum.y);
-        const axis: "x" | "y" = dx >= dy ? "x" : "y";
-        const value = (axis === "x" ? dx : dy) / scale;
-        const chainId = addDrawingOrdinateChain({
-          axis,
-          datumX: ordinateDatum.x,
-          datumY: ordinateDatum.y,
-          points: [{ x: vertex.x, y: vertex.y, value }],
-          parentViewId: vertex.viewId,
-        });
-        startOrdinateChain(chainId, axis);
+      const axis = ordinateAxis ?? ordinateAxisBetween(ordinateDatum, vertex);
+      const value = Math.abs(vertex[axis] - ordinateDatum[axis]) / viewScaleFor(views, vertex.viewId);
+      if (value < 1e-6) return;
+      const point = { x: vertex.x, y: vertex.y, value, place: vertex.ref };
+      if (ordinateChainId) {
+        addOrdinatePoint(ordinateChainId, point);
         return;
       }
-      const value = (ordinateAxis === "x" ? Math.abs(vertex.x - ordinateDatum.x) : Math.abs(vertex.y - ordinateDatum.y)) / scale;
-      addOrdinatePoint(ordinateChainId, { x: vertex.x, y: vertex.y, value });
+      const chainId = addDrawingOrdinateChain({
+        axis,
+        datumX: ordinateDatum.x,
+        datumY: ordinateDatum.y,
+        datumPlace: ordinateDatum.ref,
+        points: [point],
+        parentViewId: vertex.viewId,
+      });
+      startOrdinateChain(chainId, axis);
       return;
     }
 
@@ -1653,6 +1715,7 @@ export function DrawingSheet() {
             <PlacedView
               key={view.id}
               view={view}
+              labelDrop={labelDrop(view, dimensions)}
               selected={view.id === selectedViewId}
               active={view.id === activeViewId}
               pickable={
@@ -1758,6 +1821,15 @@ export function DrawingSheet() {
               )),
           )}
 
+          {PLACE_TOOLS.has(tool) && (
+            <PickPreview
+              views={views}
+              tolerance={PICK_TOLERANCE}
+              onlyViewId={(tool === "smart-dimension" ? dimensionFirstPoint : tool === "ordinate" ? ordinateDatum : null)?.viewId}
+              sheet={{ width: sheetWidth, height: sheetHeight }}
+            />
+          )}
+
           {/* The picked-but-uncommitted first point of an in-progress dimension, so the
               click visibly did something even before the second pick exists. */}
           {tool === "smart-dimension" && dimensionFirstPoint && (
@@ -1792,14 +1864,15 @@ export function DrawingSheet() {
           ))}
 
           {dimensions.map((dimension) => (
-            <DimensionView
-              key={dimension.id}
-              dimension={dimension}
-              selected={selectedAnnotation?.kind === "dimension" && selectedAnnotation.id === dimension.id}
-              onSelect={() => selectAnnotation("dimension", dimension.id)}
-              onMove={(offsetX, offsetY) => updateDrawingDimension(dimension.id, { offsetX, offsetY })}
-              onEdit={(patch) => updateDrawingDimension(dimension.id, patch)}
-            />
+            <g key={dimension.id} className={dimension.lost ? styles.annotationLost : undefined} data-lost={dimension.lost}>
+              <DimensionView
+                dimension={dimension}
+                selected={selectedAnnotation?.kind === "dimension" && selectedAnnotation.id === dimension.id}
+                onSelect={() => selectAnnotation("dimension", dimension.id)}
+                onMove={(offsetX, offsetY) => updateDrawingDimension(dimension.id, { offsetX, offsetY })}
+                onEdit={(patch) => updateDrawingDimension(dimension.id, patch)}
+              />
+            </g>
           ))}
 
           {ordinateChains.map((chain) => (
@@ -1812,62 +1885,67 @@ export function DrawingSheet() {
           ))}
 
           {datums.map((datum) => (
-            <DatumView
-              key={datum.id}
-              datum={datum}
-              selected={selectedAnnotation?.kind === "datum" && selectedAnnotation.id === datum.id}
-              onSelect={() => selectAnnotation("datum", datum.id)}
-              onMove={(labelX, labelY) => updateDrawingDatum(datum.id, { labelX, labelY })}
-              onMoveAnchor={(x, y) => updateDrawingDatum(datum.id, anchorMovePatch(x, y))}
-              onRename={(letter) => updateDrawingDatum(datum.id, { letter })}
-            />
+            <g key={datum.id} className={datum.lost ? styles.annotationLost : undefined} data-lost={datum.lost}>
+              <DatumView
+                datum={datum}
+                selected={selectedAnnotation?.kind === "datum" && selectedAnnotation.id === datum.id}
+                onSelect={() => selectAnnotation("datum", datum.id)}
+                onMove={(labelX, labelY) => updateDrawingDatum(datum.id, { labelX, labelY })}
+                onMoveAnchor={(x, y) => updateDrawingDatum(datum.id, anchorMovePatch(x, y))}
+                onRename={(letter) => updateDrawingDatum(datum.id, { letter })}
+              />
+            </g>
           ))}
 
           {gdtFrames.map((gdt) => (
-            <GdtView
-              key={gdt.id}
-              gdt={gdt}
-              selected={selectedAnnotation?.kind === "gdt" && selectedAnnotation.id === gdt.id}
-              onSelect={() => selectAnnotation("gdt", gdt.id)}
-              onMove={(labelX, labelY) => updateDrawingGdt(gdt.id, { labelX, labelY })}
-              onMoveAnchor={(x, y) => updateDrawingGdt(gdt.id, anchorMovePatch(x, y))}
-              onEdit={(patch) => updateDrawingGdt(gdt.id, patch)}
-            />
+            <g key={gdt.id} className={gdt.lost ? styles.annotationLost : undefined} data-lost={gdt.lost}>
+              <GdtView
+                gdt={gdt}
+                selected={selectedAnnotation?.kind === "gdt" && selectedAnnotation.id === gdt.id}
+                onSelect={() => selectAnnotation("gdt", gdt.id)}
+                onMove={(labelX, labelY) => updateDrawingGdt(gdt.id, { labelX, labelY })}
+                onMoveAnchor={(x, y) => updateDrawingGdt(gdt.id, anchorMovePatch(x, y))}
+                onEdit={(patch) => updateDrawingGdt(gdt.id, patch)}
+              />
+            </g>
           ))}
 
           {surfaceFinishes.map((finish) => (
-            <SurfaceFinishView
-              key={finish.id}
-              finish={finish}
-              selected={selectedAnnotation?.kind === "surfaceFinish" && selectedAnnotation.id === finish.id}
-              onSelect={() => selectAnnotation("surfaceFinish", finish.id)}
-              onMove={(labelX, labelY) => updateDrawingSurfaceFinish(finish.id, { labelX, labelY })}
-              onMoveAnchor={(x, y) => updateDrawingSurfaceFinish(finish.id, anchorMovePatch(x, y))}
-              onEdit={(patch) => updateDrawingSurfaceFinish(finish.id, patch)}
-            />
+            <g key={finish.id} className={finish.lost ? styles.annotationLost : undefined} data-lost={finish.lost}>
+              <SurfaceFinishView
+                finish={finish}
+                selected={selectedAnnotation?.kind === "surfaceFinish" && selectedAnnotation.id === finish.id}
+                onSelect={() => selectAnnotation("surfaceFinish", finish.id)}
+                onMove={(labelX, labelY) => updateDrawingSurfaceFinish(finish.id, { labelX, labelY })}
+                onMoveAnchor={(x, y) => updateDrawingSurfaceFinish(finish.id, anchorMovePatch(x, y))}
+                onEdit={(patch) => updateDrawingSurfaceFinish(finish.id, patch)}
+              />
+            </g>
           ))}
 
           {welds.map((weld) => (
-            <WeldView
-              key={weld.id}
-              weld={weld}
-              selected={selectedAnnotation?.kind === "weld" && selectedAnnotation.id === weld.id}
-              onSelect={() => selectAnnotation("weld", weld.id)}
-              onMove={(labelX, labelY) => updateDrawingWeld(weld.id, { labelX, labelY })}
-              onMoveAnchor={(x, y) => updateDrawingWeld(weld.id, anchorMovePatch(x, y))}
-              onEdit={(patch) => updateDrawingWeld(weld.id, patch)}
-            />
+            <g key={weld.id} className={weld.lost ? styles.annotationLost : undefined} data-lost={weld.lost}>
+              <WeldView
+                weld={weld}
+                selected={selectedAnnotation?.kind === "weld" && selectedAnnotation.id === weld.id}
+                onSelect={() => selectAnnotation("weld", weld.id)}
+                onMove={(labelX, labelY) => updateDrawingWeld(weld.id, { labelX, labelY })}
+                onMoveAnchor={(x, y) => updateDrawingWeld(weld.id, anchorMovePatch(x, y))}
+                onEdit={(patch) => updateDrawingWeld(weld.id, patch)}
+              />
+            </g>
           ))}
 
           {holeCallouts.map((callout) => (
-            <HoleCalloutView
-              key={callout.id}
-              callout={callout}
-              language={language}
-              selected={selectedAnnotation?.kind === "holeCallout" && selectedAnnotation.id === callout.id}
-              onSelect={() => selectAnnotation("holeCallout", callout.id)}
-              onMove={(labelX, labelY) => updateDrawingHoleCallout(callout.id, { labelX, labelY })}
-            />
+            <g key={callout.id} className={callout.lost ? styles.annotationLost : undefined} data-lost={callout.lost}>
+              <HoleCalloutView
+                callout={callout}
+                language={language}
+                selected={selectedAnnotation?.kind === "holeCallout" && selectedAnnotation.id === callout.id}
+                onSelect={() => selectAnnotation("holeCallout", callout.id)}
+                onMove={(labelX, labelY) => updateDrawingHoleCallout(callout.id, { labelX, labelY })}
+              />
+            </g>
           ))}
 
           {balloons.map((balloon) => (
