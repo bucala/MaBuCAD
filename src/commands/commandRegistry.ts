@@ -471,13 +471,15 @@ const DIRECT_COMMANDS: Record<string, () => void> = {
   "annotation.gdt": () => useDrawingToolStore.getState().setTool("gdt"),
   "annotation.surface-finish": () => useDrawingToolStore.getState().setTool("surface-finish"),
   "annotation.weld": () => useDrawingToolStore.getState().setTool("weld"),
+  "annotation.balloon": () => useDrawingToolStore.getState().setTool("balloon"),
+  "annotation.auto-balloon": () => useDrawingToolStore.getState().setTool("auto-balloon"),
   "table.bom": () => void runInsertBomTable(),
   "table.hole": () => void runInsertHoleTable(),
-  // There's no "drawing sheet" to print yet (Assembly and Drawing document types are
-  // still "Coming soon" in NewDocumentDialog.tsx) — this prints the 3D view as currently
-  // shown. `PrintCapture.tsx` (inside the Canvas) does the actual capture once it sees
-  // this request; `PrintOverlay.tsx` renders it and opens the browser's print dialog.
-  "doc.print": () => useViewportStore.getState().requestPrint(),
+  // `PrintCapture.tsx` (inside the Canvas) and `DrawingSheet.tsx` answer these requests.
+  "doc.print": () => {
+    if (useDocumentStore.getState().document.kind === "drawing") useDrawingToolStore.getState().requestPrint();
+    else useViewportStore.getState().requestPrint();
+  },
 
   // A sketch's own edits (drawing, dimensioning, dragging) never reach `documentStore` —
   // its history is a separate stack scoped to the current sketch session (see

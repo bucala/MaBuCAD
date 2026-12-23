@@ -189,8 +189,8 @@
   padding: 0 1px;
 }
 
+/* The fill itself is an attribute, so that a printed copy can carry its own pattern. */
 .hatchFill {
-  fill: url(#section-hatch);
   stroke: none;
 }
 
@@ -199,25 +199,34 @@
   stroke-width: 0.35;
 }
 
+/* A view's edges are as wide on screen at any scale: these are pixels. Paper has its own
+   widths, below. */
+.visibleEdgeBacking {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.4;
+  vector-effect: non-scaling-stroke;
+}
+
 .visibleEdge {
   fill: none;
   stroke: #1a1a1a;
-  stroke-width: 0.35;
+  stroke-width: 1.2;
   vector-effect: non-scaling-stroke;
 }
 
 .hiddenEdge {
   fill: none;
   stroke: #1a1a1a;
-  stroke-width: 0.25;
-  stroke-dasharray: 2 1.4;
+  stroke-width: 0.6;
+  stroke-dasharray: 5 3;
   vector-effect: non-scaling-stroke;
 }
 
 .threadEdge {
   fill: none;
   stroke: #1a1a1a;
-  stroke-width: 0.2;
+  stroke-width: 0.6;
   vector-effect: non-scaling-stroke;
 }
 
@@ -593,6 +602,40 @@
   fill: #1a1a1a;
 }
 
+.balloonDot {
+  fill: #1a1a1a;
+}
+
+.balloonCircle,
+.balloonLost {
+  fill: #fff;
+  stroke: #1a1a1a;
+  stroke-width: 0.35;
+  cursor: move;
+}
+
+.dimensionSelected .balloonCircle {
+  stroke: var(--accent, #0078d4);
+}
+
+/* Its part is no longer in the assembly. Stays red on paper too: better seen there than
+   mistaken for a finished drawing. */
+.balloonLost {
+  stroke: #c42b1c;
+}
+
+.balloonLost + .balloonNumber {
+  fill: #c42b1c;
+}
+
+/* ISO 6433: item numbers stand out from the dimensions around them. */
+.balloonNumber {
+  fill: #1a1a1a;
+  font-size: 5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
 .weldReferenceLine {
   stroke: #1a1a1a;
   stroke-width: 0.35;
@@ -795,4 +838,28 @@
   color: var(--text-tertiary);
   font-size: var(--font-size-body);
   pointer-events: none;
+}
+
+/* The copy `SheetPrint.tsx` puts on paper, with wide lines twice the narrow ones as in
+   ISO 128. */
+.printed {
+  display: block;
+  background: #fff;
+}
+
+.printed .visibleEdgeBacking {
+  stroke-width: 0.6mm;
+}
+
+.printed .visibleEdge {
+  stroke-width: 0.5mm;
+}
+
+.printed .hiddenEdge {
+  stroke-width: 0.25mm;
+  stroke-dasharray: 2mm 1mm;
+}
+
+.printed .threadEdge {
+  stroke-width: 0.25mm;
 }

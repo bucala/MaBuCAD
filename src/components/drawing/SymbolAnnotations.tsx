@@ -48,7 +48,7 @@ const GDT_LABELS: Record<GdtSymbol, string> = {
 /** ASME Y14.5's circled-letter material-condition modifiers. */
 const MODIFIER_GLYPHS: Record<GdtModifier, string> = { MMC: "Ⓜ", LMC: "Ⓛ" };
 
-function useDrag(onMove: (x: number, y: number) => void, x: number, y: number) {
+export function useDrag(onMove: (x: number, y: number) => void, x: number, y: number) {
   const zoom = useDrawingToolStore((state) => state.zoom);
   const dragOrigin = useRef<{ pointerX: number; pointerY: number; x: number; y: number } | null>(null);
 
@@ -79,7 +79,7 @@ function useDrag(onMove: (x: number, y: number) => void, x: number, y: number) {
  * this annotation is selected (so it doesn't clutter a dense drawing's every symbol at
  * once), re-attaches it to wherever it's dragged.
  */
-function AnchorHandle({
+export function AnchorHandle({
   x,
   y,
   selected,

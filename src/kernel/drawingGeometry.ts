@@ -12,7 +12,7 @@ import type { DrawingViewData } from "@/types/document";
  * points instead of each re-deriving this.
  */
 
-interface Point {
+export interface Point {
   x: number;
   y: number;
 }
@@ -133,6 +133,12 @@ export function viewPointToSheet(view: DrawingViewData, point: Point): Point {
     x: view.x - width / 2 + point.x * view.scale,
     y: view.y - height / 2 + (point.y + view.height) * view.scale,
   };
+}
+
+/** `viewPointToSheet` the other way round. */
+export function sheetPointToView(view: DrawingViewData, point: Point): Point {
+  const origin = viewPointToSheet(view, { x: 0, y: 0 });
+  return { x: (point.x - origin.x) / view.scale, y: (point.y - origin.y) / view.scale };
 }
 
 /** Whether a raw cached point survives the view's clip or omitted band. Derived views

@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { FileUp, Frame, Link2, Maximize, RotateCw, Settings2, Trash2, Unlink2, ZoomIn, ZoomOut } from "lucide-react";
+import { FileUp, Frame, Link2, Maximize, Printer, RotateCw, Settings2, Trash2, Unlink2, ZoomIn, ZoomOut } from "lucide-react";
 
+import { autoBalloons, balloonNumber } from "@/commands/balloons";
 import { runCommand } from "@/commands/commandRegistry";
 import { runToggleProjectionMethod } from "@/commands/drawingCommands";
 import { DEFAULT_PROJECTION_METHOD, alignmentLinkFor } from "@/commands/drawingViewLayout";
@@ -8,16 +9,19 @@ import { nearestHoleTarget } from "@/commands/holeCallout";
 import { useTranslation } from "@/i18n/useTranslation";
 import { statAtPath } from "@/io/files";
 import { nearestVertex, sheetPointFromClientRect, viewScaleFor } from "@/kernel/drawingGeometry";
+import { itemAt } from "@/kernel/itemMap";
 import { sectionArrowSign } from "@/kernel/drawingProjection";
 import { viewsAreStale } from "@/kernel/drawingStaleness";
 import { useDocumentStore } from "@/state/documentStore";
 import { useDrawingToolStore } from "@/state/drawingToolStore";
+import { useGeometryStore } from "@/state/geometryStore";
 import { DEFAULT_SHEET_FORMAT_ID, useTemplateStore } from "@/state/templateStore";
 import { paperDimensions } from "@/types/drawingTemplates";
 import type { BorderTemplate, SheetFormat, TitleBlockField, TitleBlockTemplate } from "@/types/drawingTemplates";
 import type { DrawingNoteData, DrawingViewData } from "@/types/document";
 
 import { AuxiliaryOverlay } from "./AuxiliaryOverlay";
+import { BalloonView } from "./BalloonAnnotations";
 import { BrokenOverlay } from "./BrokenOverlay";
 import { CropOverlay } from "./CropOverlay";
 import { DetailOverlay } from "./DetailOverlay";
@@ -28,6 +32,7 @@ import { ModelViewOrientationDialog } from "./ModelViewOrientationDialog";
 import { ProjectedViewOverlay } from "./ProjectedViewOverlay";
 import { SectionOverlay } from "./SectionOverlay";
 import { DatumView, GdtView, SurfaceFinishView } from "./SymbolAnnotations";
+import { printableCopy } from "./printableSheet";
 import { TableView } from "./TableAnnotations";
 import { TemplateManagerDialog } from "./TemplateManagerDialog";
 import { WeldView } from "./WeldAnnotations";
@@ -46,6 +51,8 @@ const PICKING_TOOLS = new Set([
   "gdt",
   "surface-finish",
   "weld",
+  "balloon",
+  "auto-balloon",
   "smart-dimension",
   "ordinate",
   "projected",
@@ -60,7 +67,7 @@ const PICKING_TOOLS = new Set([
  * do — `PlacedView` must not render its own interactive rect for these, or a click over any
  * view's bounding box would claim the click for "select this view" before it ever reaches
  * `handleBackgroundClick`. */
-const PASSTHROUGH_TOOLS = new Set(["note", "hole-callout", "datum", "gdt", "surface-finish", "weld", "smart-dimension", "ordinate"]);
+const PASSTHROUGH_TOOLS = new Set(["note", "hole-callout", "datum", "gdt", "surface-finish", "weld", "balloon", "smart-dimension", "ordinate"]);
 
 /** px per sheet-mm the outer sheet `<svg>` is rendered at — every drag handler in this
  * file (views, notes) converts screen-pixel deltas back to sheet-mm by dividing by this. */
@@ -170,11 +177,13 @@ function View({ view }: { view: DrawingViewData }) {
                 the shared 45°-diagonal pattern (`DrawingSheet`'s own <defs>) — same angle
                 and spacing for every section on the sheet, since they're all this one part. */}
             {view.hatchPaths?.map((d, index) => (
-              <path key={`hatch-${index}`} d={d} className={styles.hatchFill} fillRule="evenodd" />
+              <path key={`hatch-${index}`} d={d} fill="url(#section-hatch)" className={styles.hatchFill} fillRule="evenodd" />
             ))}
             {view.hiddenPaths.map((d, index) => (
               <path key={`hidden-${index}`} d={d} className={styles.hiddenEdge} />
             ))}
+            {/* Hidden edges often run right under visible ones, and would shimmer through. */}
+            <path d={view.visiblePaths.join(" ")} className={styles.visibleEdgeBacking} />
             {view.visiblePaths.map((d, index) => (
               <path key={`visible-${index}`} d={d} className={styles.visibleEdge} />
             ))}
@@ -925,6 +934,9 @@ export function DrawingSheet() {
   const addDrawingHoleCallout = useDocumentStore((state) => state.addDrawingHoleCallout);
   const updateDrawingHoleCallout = useDocumentStore((state) => state.updateDrawingHoleCallout);
   const deleteDrawingHoleCallout = useDocumentStore((state) => state.deleteDrawingHoleCallout);
+  const addDrawingBalloons = useDocumentStore((state) => state.addDrawingBalloons);
+  const updateDrawingBalloon = useDocumentStore((state) => state.updateDrawingBalloon);
+  const deleteDrawingBalloon = useDocumentStore((state) => state.deleteDrawingBalloon);
   const updateDrawingTable = useDocumentStore((state) => state.updateDrawingTable);
   const deleteDrawingTable = useDocumentStore((state) => state.deleteDrawingTable);
   const sheetFormats = useTemplateStore((state) => state.sheetFormats);
@@ -971,7 +983,7 @@ export function DrawingSheet() {
    * every consumer (Delete key, toolbar's Delete button) needs to branch on "which kind"
    * anyway. */
   const [selectedAnnotation, setSelectedAnnotation] = useState<
-    { kind: "dimension" | "ordinate" | "datum" | "gdt" | "surfaceFinish" | "weld" | "holeCallout" | "table"; id: string } | null
+    { kind: "dimension" | "ordinate" | "datum" | "gdt" | "surfaceFinish" | "weld" | "holeCallout" | "balloon" | "table"; id: string } | null
   >(null);
   const sheetRef = useRef<SVGSVGElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -987,6 +999,7 @@ export function DrawingSheet() {
   const surfaceFinishes = drawing?.surfaceFinishes ?? [];
   const welds = drawing?.welds ?? [];
   const holeCallouts = drawing?.holeCallouts ?? [];
+  const balloons = drawing?.balloons ?? [];
   const tables = drawing?.tables ?? [];
   const sourcePart = drawing?.sourcePart ?? null;
   const sourcePartPath = sourcePart?.path;
@@ -1010,7 +1023,7 @@ export function DrawingSheet() {
   };
 
   const selectAnnotation = (
-    kind: "dimension" | "ordinate" | "datum" | "gdt" | "surfaceFinish" | "weld" | "holeCallout" | "table",
+    kind: "dimension" | "ordinate" | "datum" | "gdt" | "surfaceFinish" | "weld" | "holeCallout" | "balloon" | "table",
     id: string,
   ) => {
     setSelectedAnnotation({ kind, id });
@@ -1045,6 +1058,9 @@ export function DrawingSheet() {
       case "holeCallout":
         deleteDrawingHoleCallout(selectedAnnotation.id);
         break;
+      case "balloon":
+        deleteDrawingBalloon(selectedAnnotation.id);
+        break;
       case "table":
         deleteDrawingTable(selectedAnnotation.id);
         break;
@@ -1059,6 +1075,7 @@ export function DrawingSheet() {
     deleteDrawingSurfaceFinish,
     deleteDrawingWeld,
     deleteDrawingHoleCallout,
+    deleteDrawingBalloon,
     deleteDrawingTable,
     setSelectedAnnotation,
   ]);
@@ -1090,6 +1107,31 @@ export function DrawingSheet() {
     apply(useDrawingToolStore.getState());
     return useDrawingToolStore.subscribe(apply);
   }, []);
+
+  // Print: put down whatever is being edited or selected first — its highlight belongs on
+  // screen only — and copy the sheet once it has been drawn without it.
+  const printRequest = useDrawingToolStore((state) => state.printRequest);
+  const answeredPrintRequest = useRef(printRequest);
+  useEffect(() => {
+    if (printRequest === answeredPrintRequest.current) return;
+    answeredPrintRequest.current = printRequest;
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setTool("select");
+    setSelectedViewId(null);
+    setActiveViewId(null);
+    setSelectedNoteId(null);
+    setEditingNoteId(null);
+    setSelectedAnnotation(null);
+    const timer = setTimeout(() => {
+      if (!sheetRef.current) return;
+      useDrawingToolStore.getState().setSheetPrint({
+        sheet: printableCopy(sheetRef.current, sheetWidth, sheetHeight),
+        width: sheetWidth,
+        height: sheetHeight,
+      });
+    });
+    return () => clearTimeout(timer);
+  }, [printRequest, setTool, sheetWidth, sheetHeight]);
 
   // Wheel zoom goes through a native non-passive listener: React attaches `onWheel`
   // passively, where `event.preventDefault()` was a logged no-op — the scroll container is
@@ -1205,6 +1247,26 @@ export function DrawingSheet() {
     return sheetPointFromClientRect(event.clientX, event.clientY, rect, sheetWidth, sheetHeight);
   };
 
+  /** Whether the views can be numbered, with a word on what is missing if not. */
+  const canPlaceBalloons = (among: DrawingViewData[]): boolean => {
+    const { showToast } = useGeometryStore.getState();
+    if (among.some((view) => view.itemMap)) return true;
+    if (!drawing?.items) showToast("Balloons need a drawing of an assembly. If this is one, run Update Views first", 6000);
+    else showToast("This view was made before balloons existed. Update Views redraws standard views; create others again", 7000);
+    return false;
+  };
+
+  const runAutoBalloon = (view: DrawingViewData) => {
+    setTool("select");
+    if (!canPlaceBalloons([view])) return;
+    const { showToast } = useGeometryStore.getState();
+    const size = { width: sheetWidth, height: sheetHeight };
+    const { balloons: added, hidden } = autoBalloons(view, drawing?.items ?? [], balloons, size);
+    addDrawingBalloons(added);
+    if (hidden > 0) showToast(`Balloons added: ${added.length}. Parts not visible in this view: ${hidden}`, 6000);
+    else showToast(added.length > 0 ? `Balloons added: ${added.length}` : "Every part already has a balloon");
+  };
+
   const handleBackgroundClick = (event: React.MouseEvent<SVGSVGElement>) => {
     if (tool === "note") {
       const local = sheetPointFromEvent(event);
@@ -1232,6 +1294,28 @@ export function DrawingSheet() {
       });
       selectAnnotation("holeCallout", id);
       setTool("select");
+      return;
+    }
+
+    if (tool === "balloon") {
+      const local = sheetPointFromEvent(event);
+      if (!local || !canPlaceBalloons(views)) return;
+      const hit = itemAt(views, local, PICK_TOLERANCE);
+      const view = views.find(({ id }) => id === hit?.viewId);
+      if (!hit || !view) return;
+      const side = hit.x < view.x ? -1 : 1;
+      const [id] = addDrawingBalloons([
+        {
+          parentViewId: hit.viewId,
+          componentId: hit.componentId,
+          anchorX: hit.x,
+          anchorY: hit.y,
+          labelX: hit.x + side * 15,
+          labelY: hit.y - 15,
+        },
+      ]);
+      // Stays armed: an assembly has more than one part to number.
+      selectAnnotation("balloon", id!);
       return;
     }
 
@@ -1416,6 +1500,15 @@ export function DrawingSheet() {
           <Frame size={14} strokeWidth={1.75} />
           {t("drawing.edit-background", "Edit Background")}
         </button>
+        <button
+          type="button"
+          className={styles.toolbarButton}
+          onClick={() => runCommand("doc.print")}
+          title={t("drawing.print.title", "Print the sheet or save it as PDF, at its true size")}
+        >
+          <Printer size={14} strokeWidth={1.75} />
+          {t("drawing.print", "Print / PDF")}
+        </button>
         <select
           className={styles.sheetFormatSelect}
           value={sheetFormat?.id ?? ""}
@@ -1552,6 +1645,7 @@ export function DrawingSheet() {
               pickable={
                 (tool === "section" && !sectionSourceViewId && isSectionable(view)) ||
                 (tool === "detail" && !detailSourceViewId) ||
+                tool === "auto-balloon" ||
                 (tool === "projected" && !projectedSourceViewId && view.kind === "standard") ||
                 (tool === "auxiliary" &&
                   !auxiliarySourceViewId &&
@@ -1586,6 +1680,8 @@ export function DrawingSheet() {
                   pickCropSource(view.id, localX, localY);
                 } else if (tool === "broken") {
                   pickBrokenSource(view.id);
+                } else if (tool === "auto-balloon") {
+                  runAutoBalloon(view);
                 }
               }}
             />
@@ -1759,6 +1855,26 @@ export function DrawingSheet() {
               selected={selectedAnnotation?.kind === "holeCallout" && selectedAnnotation.id === callout.id}
               onSelect={() => selectAnnotation("holeCallout", callout.id)}
               onMove={(labelX, labelY) => updateDrawingHoleCallout(callout.id, { labelX, labelY })}
+            />
+          ))}
+
+          {balloons.map((balloon) => (
+            <BalloonView
+              key={balloon.id}
+              balloon={balloon}
+              number={balloonNumber(drawing?.items, balloon.componentId)}
+              selected={selectedAnnotation?.kind === "balloon" && selectedAnnotation.id === balloon.id}
+              onSelect={() => selectAnnotation("balloon", balloon.id)}
+              onMove={(labelX, labelY) => updateDrawingBalloon(balloon.id, { labelX, labelY })}
+              // The number follows the part the leader is put on.
+              onMoveAnchor={(x, y) => {
+                const hit = itemAt(views, { x, y }, 0);
+                updateDrawingBalloon(balloon.id, {
+                  anchorX: x,
+                  anchorY: y,
+                  ...(hit && { componentId: hit.componentId, parentViewId: hit.viewId }),
+                });
+              }}
             />
           ))}
 

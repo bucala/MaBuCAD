@@ -1,6 +1,7 @@
 import type { MeshOf } from "@/assembly/mates";
 import { billOfMaterials, placeParts, type BomLine } from "@/assembly/parts";
-import { assembledShape, loadAssemblyParts } from "@/commands/assemblySource";
+import { assembleModel, loadAssemblyParts } from "@/commands/assemblySource";
+import { reattachBalloons } from "@/commands/balloons";
 import {
   DEFAULT_PROJECTION_METHOD,
   clampBrokenBand,
@@ -31,6 +32,7 @@ import { useGeometryStore } from "@/state/geometryStore";
 import { useWorkspaceStore } from "@/state/workspaceStore";
 import type {
   CadDocument,
+  DrawingItem,
   DrawingSheetData,
   DrawingViewData,
   ScreenAxis,
@@ -76,7 +78,7 @@ export async function runInsertModelView(): Promise<void> {
     const source = await sourceFromText(text, picked.name, picked.path);
     if (!isCurrent()) return;
 
-    const projected = await rebuildAndProjectPart(source.document, source.sketches, shapeOf(source));
+    const projected = await rebuildAndProjectPart(source.document, source.sketches, modelOf(source));
     if (!projected) {
       showToast(`${picked.name} has no geometry to project`, 5000);
       return;
@@ -94,6 +96,7 @@ export async function runInsertModelView(): Promise<void> {
       sourceStamp,
       sourceContentHash: source.contentHash,
       views: projected.views,
+      items: partsListOf(source).items,
     });
     showToast("Choose the model's main view orientation", 3000);
   } catch (error) {
@@ -127,6 +130,7 @@ export function runPlaceModelView(direction: StandardProjectionKind): void {
     sourceContentHash: picker.sourceContentHash,
     views: layoutInitialViews(geometry, method, roomSizes),
     projectionMethod: method,
+    items: picker.items,
   });
   useDrawingToolStore.getState().closeModelViewPicker();
   useGeometryStore.getState().showToast(`Inserted view of ${picker.fileName}`);
@@ -163,9 +167,35 @@ async function sourceFromText(text: string, label: string, path: string | null):
   return { document, sketches, label, path, contentHash: contentHash([hash, ...parts].join()), meshOf };
 }
 
-/** The shape to draw for an assembly; a part's own is rebuilt by the projection itself. */
-function shapeOf({ document, meshOf }: DrawingSource) {
-  return document.assembly && meshOf ? assembledShape(document.assembly, meshOf) : undefined;
+/** What to draw for an assembly; a part's own shape is rebuilt by the projection itself. */
+function modelOf({ document, meshOf }: DrawingSource) {
+  return document.assembly && meshOf ? assembleModel(document.assembly, meshOf) : undefined;
+}
+
+/** The source's parts list, both as the table shows it and as balloons look numbers up in it. */
+function partsListOf({ document, label, meshOf }: DrawingSource): { rows: string[][]; items?: DrawingItem[] } {
+  const lines: BomLine[] = document.assembly
+    ? billOfMaterials(document.assembly.components, (id) => {
+        const mesh = meshOf?.(id);
+        return (mesh && partOf(mesh)?.material) ?? null;
+      })
+    : [{ partName: document.name || label, material: materialOf(document), quantity: 1, componentIds: [] }];
+  return {
+    rows: [
+      ["ITEM", "PART NAME", "MATERIAL", "QTY"],
+      ...lines.map(({ partName, material, quantity }, index) => [`${index + 1}`, partName, material ?? "—", `${quantity}`]),
+    ],
+    items: document.assembly
+      ? lines.map(({ partName, componentIds }) => ({ partName, componentIds }))
+      : undefined,
+  };
+}
+
+/** The sheet's item numbers and its Bill of Materials, if it has one, read again together:
+ * a balloon and the table must never disagree. */
+function refreshedPartsList(sheet: DrawingSheetData, source: DrawingSource): Pick<DrawingSheetData, "items" | "tables"> {
+  const { rows, items } = partsListOf(source);
+  return { items, tables: sheet.tables?.map((table) => (table.kind === "bom" ? { ...table, rows } : table)) };
 }
 
 /**
@@ -226,7 +256,9 @@ export async function runUpdateViews(): Promise<void> {
     // re-projection would reproduce the cache it already has — seconds of kernel work for a
     // guaranteed identical result. Re-stamp instead, which also clears the out-of-date
     // indicator for the honest case of a part file merely re-saved without changing.
-    if (current && hasStandardViews && viewsMatchSource(current.sourceContentHash, onDiskHash)) {
+    // Views of an assembly drawn before balloons existed are redrawn once to allow them.
+    const canBeNumbered = !partDocument.assembly || current?.views.every((view) => view.itemMap || (view.kind && view.kind !== "standard"));
+    if (current && hasStandardViews && canBeNumbered && viewsMatchSource(current.sourceContentHash, onDiskHash)) {
       const sourceStamp = path ? (await statAtPath(path)) ?? undefined : undefined;
       if (!isCurrent()) return;
       useDocumentStore.getState().setDrawingSheet({ ...current, sourcePart: linkedPart, sourceStamp });
@@ -235,7 +267,7 @@ export async function runUpdateViews(): Promise<void> {
     }
 
     showToast("Updating views…", 15000);
-    const projected = await rebuildAndProjectPart(partDocument, sketches, shapeOf(source));
+    const projected = await rebuildAndProjectPart(partDocument, sketches, modelOf(source));
     if (!projected) {
       showToast(`${label} has no geometry to project`, 5000);
       return;
@@ -267,6 +299,7 @@ export async function runUpdateViews(): Promise<void> {
         originY: next.originY,
         threadPaths: next.threadPaths,
         holeTargets: next.holeTargets,
+        itemMap: next.itemMap,
       };
     });
 
@@ -275,7 +308,13 @@ export async function runUpdateViews(): Promise<void> {
     const sourceStamp = path ? (await statAtPath(path)) ?? undefined : undefined;
     if (!isCurrent()) return;
     useDocumentStore.getState().setDrawingSheet({
-      ...sheet, views: refreshed, sourcePart: linkedPart, sourceStamp, sourceContentHash: onDiskHash,
+      ...sheet,
+      ...refreshedPartsList(sheet, source),
+      balloons: sheet.balloons && reattachBalloons(sheet.balloons, refreshed),
+      views: refreshed,
+      sourcePart: linkedPart,
+      sourceStamp,
+      sourceContentHash: onDiskHash,
     });
     showToast("Views updated");
   } catch (error) {
@@ -325,7 +364,7 @@ export async function runCreateSectionView(
       axis,
       offset,
       !flipped,
-      shapeOf(source),
+      modelOf(source),
     );
     if (!projected) {
       showToast(`${source.label} has no geometry to project there`, 5000);
@@ -356,6 +395,7 @@ export async function runCreateSectionView(
       originX: projected.originX,
       originY: projected.originY,
       hatchPaths: projected.hatchPaths,
+      itemMap: projected.itemMap,
       section: {
         axis,
         offset,
@@ -368,7 +408,7 @@ export async function runCreateSectionView(
     };
 
     if (!isCurrent()) return;
-    useDocumentStore.getState().addDrawingView(newView);
+    useDocumentStore.getState().addDrawingView(newView, refreshedPartsList(sheet, source));
     useDrawingToolStore.getState().resetPicking();
     showToast("Section view created");
   } catch (error) {
@@ -402,6 +442,7 @@ export function runCreateDetailView(sourceView: DrawingViewData, cx: number, cy:
     hiddenPaths: sourceView.hiddenPaths,
     width: radius * 2,
     height: radius * 2,
+    itemMap: sourceView.itemMap,
     detailOf: { sourceViewId: sourceView.id, cx, cy, radius, sourceHeight: sourceView.height },
   };
 
@@ -447,6 +488,7 @@ export function runCreateCropView(
     originY: sourceView.originY,
     threadPaths: sourceView.threadPaths,
     holeTargets: sourceView.holeTargets,
+    itemMap: sourceView.itemMap,
     cropOf: {
       sourceViewId: sourceView.id,
       ...crop,
@@ -492,6 +534,7 @@ export function runCreateBrokenView(
     originY: sourceView.originY,
     threadPaths: sourceView.threadPaths,
     holeTargets: sourceView.holeTargets,
+    itemMap: sourceView.itemMap,
     brokenOf: {
       sourceViewId: sourceView.id,
       orientation,
@@ -533,7 +576,7 @@ export async function runCreateAuxiliaryView(
       sourceView.projection as OrthoProjection,
       tiltAxis,
       angle,
-      shapeOf(source),
+      modelOf(source),
     );
     if (!projected) {
       showToast(`${source.label} has no geometry to project`, 5000);
@@ -565,7 +608,7 @@ export async function runCreateAuxiliaryView(
     };
 
     if (!isCurrent()) return;
-    useDocumentStore.getState().addDrawingView(newView);
+    useDocumentStore.getState().addDrawingView(newView, refreshedPartsList(sheet, source));
     useDrawingToolStore.getState().resetPicking();
     showToast("Auxiliary view created");
   } catch (error) {
@@ -599,7 +642,7 @@ export async function runCreateProjectedView(
     if (!source || !isCurrent()) return;
 
     showToast("Creating projected view…", 15000);
-    const projected = await rebuildAndProjectPart(source.document, source.sketches, shapeOf(source));
+    const projected = await rebuildAndProjectPart(source.document, source.sketches, modelOf(source));
     if (!projected) {
       showToast(`${source.label} has no geometry to project`, 5000);
       return;
@@ -626,10 +669,11 @@ export async function runCreateProjectedView(
       originY: targetGeometry.originY,
       threadPaths: targetGeometry.threadPaths,
       holeTargets: targetGeometry.holeTargets,
+      itemMap: targetGeometry.itemMap,
     };
 
     if (!isCurrent()) return;
-    useDocumentStore.getState().addDrawingView(newView);
+    useDocumentStore.getState().addDrawingView(newView, refreshedPartsList(sheet, source));
     useDrawingToolStore.getState().resetPicking();
     showToast(`${target.toUpperCase()} view projected`);
   } catch (error) {
@@ -739,31 +783,21 @@ export async function runInsertBomTable(): Promise<void> {
     if (!source || !isCurrent()) return;
 
     const { document, label, meshOf } = source;
-    const lines: BomLine[] = document.assembly
-      ? billOfMaterials(document.assembly.components, (id) => {
-          const mesh = meshOf?.(id);
-          return (mesh && partOf(mesh)?.material) ?? null;
-        })
-      : [{ partName: document.name || label, material: materialOf(document), quantity: 1 }];
-    if (lines.length === 0) {
+    const { rows, items } = partsListOf(source);
+    if (rows.length === 1) {
       showToast(`${label} has no components to list`, 4000);
       return;
     }
 
-    const rows: string[][] = [
-      ["ITEM", "PART NAME", "MATERIAL", "QTY"],
-      ...lines.map(({ partName, material, quantity }, index) => [`${index + 1}`, partName, material ?? "—", `${quantity}`]),
-    ];
     const unread = document.assembly && meshOf ? placeParts(document.assembly, meshOf).missing : [];
     const note = unread.length > 0 ? ` — materials of ${unread.join(", ")} unknown, their files can't be read` : "";
 
-    const existing = sheet.tables?.find((table) => table.kind === "bom");
-    if (existing) {
-      useDocumentStore.getState().updateDrawingTable(existing.id, { rows });
+    if (sheet.tables?.some((table) => table.kind === "bom")) {
+      useDocumentStore.getState().setDrawingSheet({ ...sheet, ...refreshedPartsList(sheet, source) });
       showToast(`BOM table updated${note}`, note ? 7000 : undefined);
     } else {
-      const { x, y } = tablePlacement(sheet);
-      useDocumentStore.getState().addDrawingTable({ kind: "bom", title: "BILL OF MATERIALS", x, y, rows });
+      const table = { kind: "bom", title: "BILL OF MATERIALS", ...tablePlacement(sheet), rows } as const;
+      useDocumentStore.getState().addDrawingTable(table, items);
       showToast(`BOM table inserted${note}`, note ? 7000 : undefined);
     }
   } catch (error) {

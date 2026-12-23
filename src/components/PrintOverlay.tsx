@@ -11,9 +11,8 @@ import styles from "./PrintOverlay.module.css";
  * for once the image is captured, and `AppShell.module.css`'s own print media query hides
  * the ordinary chrome (ribbon, panels, status bar) so only this layer is visible on paper.
  *
- * There's no "active drawing" sheet yet (see `NewDocumentDialog.tsx` — Assembly and
- * Drawing document types are still "Coming soon"), so this prints the 3D view as shown,
- * the same honest scope the ribbon button's own description states.
+ * This is the 3D view of a part or an assembly, as shown; a drawing goes to paper as lines,
+ * at its true size, through `drawing/SheetPrint.tsx`.
  */
 export function PrintOverlay() {
   const snapshot = useViewportStore((state) => state.printSnapshot);

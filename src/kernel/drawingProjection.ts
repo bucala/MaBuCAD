@@ -8,12 +8,15 @@ import type {
   CadDocument,
   DrawingHoleCalloutMetadata,
   DrawingHoleTargetData,
+  DrawingItemMap,
   DrawingProjectionKind,
   ScreenAxis,
   StandardProjectionKind,
 } from "@/types/document";
 
+import type { AssembledModel } from "./assemblyShape";
 import { fitCircle } from "./drawingGeometry";
+import { buildItemMap, type SectionCut } from "./itemMap";
 import { initKernel } from "./occ";
 import { getCurrentShape, rebuildDocumentSync } from "./rebuild";
 
@@ -37,6 +40,8 @@ export interface ProjectedGeometry {
   /** Hole Wizard circles found in this view, with enough structured metadata for the
    * drawing's Hole Callout tool to write a standards-aware note from one pick. */
   holeTargets?: DrawingHoleTargetData[];
+  /** Where each component is seen, for a view of an assembly. */
+  itemMap?: DrawingItemMap;
 }
 
 export type ProjectedViews = Record<StandardProjectionKind, ProjectedGeometry>;
@@ -117,7 +122,10 @@ function flattenPaths(paths: string[] | string[][]): string[] {
  * subtracted corner is returned as `originX`/`originY` for the one thing that does still
  * need it — mapping a click on the view back to the part's real world space.
  */
-function projectOne(shape: AnyShape, camera: ProjectionPlane | ProjectionCamera): ProjectedGeometry {
+function projectOne(
+  { shape, parts }: { shape: AnyShape; parts?: AssembledModel["parts"] },
+  camera: ProjectionPlane | ProjectionCamera,
+): ProjectedGeometry {
   const { visible, hidden } = drawProjection(shape, camera);
 
   const box = visible.boundingBox;
@@ -133,7 +141,20 @@ function projectOne(shape: AnyShape, camera: ProjectionPlane | ProjectionCamera)
     height,
     originX: minX,
     originY: minY,
+    itemMap: itemMapFor(parts, camera, { originX: minX, originY: minY, width, height }),
   };
+}
+
+function itemMapFor(
+  parts: AssembledModel["parts"] | undefined,
+  camera: ProjectionPlane | ProjectionCamera,
+  frame: Parameters<typeof buildItemMap>[2],
+  cut?: SectionCut,
+): DrawingItemMap | undefined {
+  if (!parts) return undefined;
+  const { xAxis, yAxis, direction } = typeof camera === "string" ? lookFromPlane(camera) : camera;
+  const axes = { xAxis: xAxis.toTuple(), yAxis: yAxis.toTuple(), direction: direction.toTuple() };
+  return buildItemMap(parts, axes, frame, cut);
 }
 
 /**
@@ -171,9 +192,9 @@ export function auxiliaryCamera(
 function rebuildPartShape(
   document: CadDocument,
   sketches: Record<string, Sketch>,
-  assembled?: AnyShape,
-): { shape: AnyShape; errors: Record<string, string> } | null {
-  if (assembled) return { shape: assembled, errors: {} };
+  assembled?: AssembledModel,
+): { shape: AnyShape; parts?: AssembledModel["parts"]; errors: Record<string, string> } | null {
+  if (assembled) return { ...assembled, errors: {} };
   const built = document.features.slice(0, document.rollbackIndex);
   const result = rebuildDocumentSync(built, sketches);
   const shape = getCurrentShape();
@@ -340,7 +361,7 @@ function holeDecorationsFor(
 export async function rebuildAndProjectPart(
   document: CadDocument,
   sketches: Record<string, Sketch>,
-  assembled?: AnyShape,
+  assembled?: AssembledModel,
 ): Promise<{ views: ProjectedViews; errors: Record<string, string> } | null> {
   await initKernel();
   const built = rebuildPartShape(document, sketches, assembled);
@@ -353,13 +374,13 @@ export async function rebuildAndProjectPart(
   // and re-running the WASM-backed `drawProjection` call seven times instead of four is
   // cheap next to the boolean-cut work a Section view already redoes on every recompute.
   const views: ProjectedViews = {
-    front: projectOne(built.shape, APP_TO_REPLICAD_PLANE.front),
-    top: projectOne(built.shape, APP_TO_REPLICAD_PLANE.top),
-    bottom: projectOne(built.shape, APP_TO_REPLICAD_PLANE.bottom),
-    left: projectOne(built.shape, APP_TO_REPLICAD_PLANE.left),
-    right: projectOne(built.shape, APP_TO_REPLICAD_PLANE.right),
-    back: projectOne(built.shape, APP_TO_REPLICAD_PLANE.back),
-    iso: projectOne(built.shape, iso),
+    front: projectOne(built, APP_TO_REPLICAD_PLANE.front),
+    top: projectOne(built, APP_TO_REPLICAD_PLANE.top),
+    bottom: projectOne(built, APP_TO_REPLICAD_PLANE.bottom),
+    left: projectOne(built, APP_TO_REPLICAD_PLANE.left),
+    right: projectOne(built, APP_TO_REPLICAD_PLANE.right),
+    back: projectOne(built, APP_TO_REPLICAD_PLANE.back),
+    iso: projectOne(built, iso),
   };
 
   const holeSources = holeProjectionSources(document);
@@ -385,13 +406,13 @@ export async function rebuildAndProjectAuxiliary(
   projection: OrthoProjection,
   tiltAxis: AuxiliaryTiltAxis,
   angle: number,
-  assembled?: AnyShape,
+  assembled?: AssembledModel,
 ): Promise<ProjectedGeometry | null> {
   await initKernel();
   const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
 
-  const geometry = projectOne(built.shape, auxiliaryCamera(projection, tiltAxis, angle));
+  const geometry = projectOne(built, auxiliaryCamera(projection, tiltAxis, angle));
   const sources = holeProjectionSources(document);
   if (sources.length === 0) return geometry;
 
@@ -494,8 +515,9 @@ function halfSpaceBox(axis: "x" | "y" | "z", offset: number, keepPositiveSide: b
 }
 
 /** The plane a `FaceFinder.inPlane` needs to find the newly exposed cut face(s) — the
- * plane whose normal is the axis being cut, matching `rebuild.ts`'s own `MIRROR_PLANES`. */
-const AXIS_PLANE: Record<"x" | "y" | "z", PlaneName> = { x: "YZ", y: "XZ", z: "XY" };
+ * plane whose normal is the axis being cut. "ZX" rather than "XZ", whose normal is -Y: the
+ * offset is measured along it. */
+const AXIS_PLANE: Record<"x" | "y" | "z", PlaneName> = { x: "YZ", y: "ZX", z: "XY" };
 
 /** Every `DrawingProjectionKind` a Section view's own camera can land on — i.e. every one
  * except `"iso"`, which is also exactly replicad's own `ProjectionPlane` string union, so
@@ -579,7 +601,7 @@ function faceHatchPath(face: Face, camera: ProjectionCamera, minX: number, minY:
 }
 
 function cutAndProjectSection(
-  shape: AnyShape,
+  { shape, parts }: { shape: AnyShape; parts?: AssembledModel["parts"] },
   axis: "x" | "y" | "z",
   offset: number,
   keepPositiveSide: boolean,
@@ -622,6 +644,12 @@ function cutAndProjectSection(
     originX: minX,
     originY: minY,
     hatchPaths,
+    itemMap: itemMapFor(
+      parts,
+      camera,
+      { originX: minX, originY: minY, width, height },
+      { axis, offset, keepPositiveSide },
+    ),
   };
 }
 
@@ -631,10 +659,10 @@ export async function rebuildAndProjectSection(
   axis: "x" | "y" | "z",
   offset: number,
   keepPositiveSide: boolean,
-  assembled?: AnyShape,
+  assembled?: AssembledModel,
 ): Promise<SectionGeometry | null> {
   await initKernel();
   const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
-  return cutAndProjectSection(built.shape, axis, offset, keepPositiveSide);
+  return cutAndProjectSection(built, axis, offset, keepPositiveSide);
 }

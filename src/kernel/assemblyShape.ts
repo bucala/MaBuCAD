@@ -10,6 +10,12 @@ import { initKernel } from "./occ";
 
 /** Exact-geometry work on a whole assembly: joining, exporting and checking for overlaps. */
 
+/** An assembly put together, as one shape and as the parts it was made of. */
+export interface AssembledModel {
+  shape: Shape3D;
+  parts: readonly PlacedPart[];
+}
+
 type OcShape = Parameters<typeof cast>[0];
 
 /** The part's shape at its place in the assembly. Only the placement is new; the geometry

@@ -1,0 +1,12 @@
+.page {
+  display: none;
+}
+
+@media print {
+  /* A hair over the page would add an empty one behind it. */
+  .page {
+    display: block;
+    height: 100vh;
+    overflow: hidden;
+  }
+}

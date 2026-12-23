@@ -331,6 +331,38 @@ export interface DrawingHoleTargetData {
   metadata: DrawingHoleCalloutMetadata;
 }
 
+/** Which component of an assembly is seen where in one of its views — see
+ * `kernel/itemMap.ts`. A grid from the view's bottom left, row by row. */
+export interface DrawingItemMap {
+  /** Component ids; the grid refers to them by position, starting from 1. */
+  ids: string[];
+  /** Size of a grid cell, mm before `scale`. */
+  cell: number;
+  columns: number;
+  /** Runs of equal cells as `<id number>x<count>`, 0 for an empty cell. */
+  runs: string;
+}
+
+/** One line of an assembly's parts list: a part, and every component that is a copy of it. */
+export interface DrawingItem {
+  partName: string;
+  componentIds: string[];
+}
+
+/** An item number pointing at a part — `annotation.balloon`. It keeps the component it is
+ * attached to, not the number: that is looked up in `DrawingSheetData.items`, so it always
+ * agrees with the bill of materials. */
+export interface DrawingBalloonData {
+  id: string;
+  parentViewId: string;
+  componentId: string;
+  anchorX: number;
+  anchorY: number;
+  /** Centre of the circle. */
+  labelX: number;
+  labelY: number;
+}
+
 /** A standards-aware, leadered hole note — `annotation.hole-callout`'s own data. */
 export interface DrawingHoleCalloutData {
   id: string;
@@ -400,6 +432,8 @@ export interface DrawingViewData {
    * view so a saved-and-reopened drawing can place a callout without first re-reading its
    * referenced part. */
   holeTargets?: DrawingHoleTargetData[];
+  /** Assembly views only: what balloons are picked with. */
+  itemMap?: DrawingItemMap;
   /** Absent for a `"standard"` view — see `DrawingViewKind`'s own doc comment. */
   kind?: DrawingViewKind;
   /** Set when the user has deliberately unlinked this view from its creation-direction
@@ -842,6 +876,11 @@ export interface DrawingSheetData {
   welds?: DrawingWeldData[];
   /** Hole Wizard callouts picked from a view's cached `holeTargets`. */
   holeCallouts?: DrawingHoleCalloutData[];
+  balloons?: DrawingBalloonData[];
+  /** The assembly's parts list as last read from its file; the item number is the position
+   * here. Read again with every view or Bill of Materials, for the table and all balloons
+   * at once. */
+  items?: DrawingItem[];
   tables?: DrawingTableData[];
 }
 

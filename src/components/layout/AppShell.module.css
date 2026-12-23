@@ -6,7 +6,7 @@
 }
 
 /* "Print" (Home ▸ Document) hides the ordinary app chrome so only PrintOverlay's own
-   captured viewport snapshot reaches paper — see PrintOverlay.tsx's own doc comment. */
+   captured viewport snapshot, or SheetPrint's drawing sheet, reaches paper. */
 @media print {
   .shell {
     display: none;

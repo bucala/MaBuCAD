@@ -1,7 +1,7 @@
 import { placeParts } from "@/assembly/parts";
 import { solveAssembly, type MeshOf } from "@/assembly/mates";
 import { readFileAtPath } from "@/io/files";
-import { assembleShape } from "@/kernel/assemblyShape";
+import { assembleShape, type AssembledModel } from "@/kernel/assemblyShape";
 import { loadPartMesh } from "@/kernel/componentLoader";
 import type { MeshData } from "@/kernel/rebuild";
 import { sourceKeyOf, useAssemblyStore } from "@/state/assemblyStore";
@@ -46,9 +46,9 @@ export async function loadAssemblyParts(document: CadDocument): Promise<MeshOf> 
   return (id) => meshes.get(id);
 }
 
-/** The whole assembly as one shape, with its mates re-solved as opening it would do — a part
+/** The whole assembly put together, with its mates re-solved as opening it would do — a part
  * may have changed since the assembly was last saved. */
-export function assembledShape(assembly: AssemblyData, meshOf: MeshOf) {
+export function assembleModel(assembly: AssemblyData, meshOf: MeshOf): AssembledModel {
   const { missing } = placeParts(assembly, meshOf);
   if (missing.length > 0) {
     throw new Error(`the part files of ${missing.join(", ")} can't be read. Open the assembly and relink them`);
@@ -58,5 +58,6 @@ export function assembledShape(assembly: AssemblyData, meshOf: MeshOf) {
     ...component,
     transform: transforms.get(component.id) ?? component.transform,
   }));
-  return assembleShape(placeParts({ ...assembly, components }, meshOf).parts);
+  const { parts } = placeParts({ ...assembly, components }, meshOf);
+  return { shape: assembleShape(parts), parts };
 }

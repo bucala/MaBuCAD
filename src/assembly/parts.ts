@@ -32,6 +32,8 @@ export interface BomLine {
   partName: string;
   material: string | null;
   quantity: number;
+  /** Every component that is a copy of this part. */
+  componentIds: string[];
 }
 
 /** The assembly's parts list: one line per part file, in the order they were first inserted. */
@@ -46,9 +48,10 @@ export function billOfMaterials(
     const line = lines.get(key);
     if (line) {
       line.quantity += 1;
+      line.componentIds.push(id);
       line.material ??= materialOf(id);
     } else {
-      lines.set(key, { partName: partBaseName(source.fileName), material: materialOf(id), quantity: 1 });
+      lines.set(key, { partName: partBaseName(source.fileName), material: materialOf(id), quantity: 1, componentIds: [id] });
     }
   }
   return [...lines.values()];

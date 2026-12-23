@@ -1,7 +1,7 @@
 /** Actions bindable in Settings ▸ Shortcuts. */
 export type ShortcutActionId =
   | "delete" | "hideShow" | "undo" | "redo"
-  | "newDocument" | "openDocument" | "saveDocument" | "saveDocumentAs" | "importGeometry";
+  | "newDocument" | "openDocument" | "saveDocument" | "saveDocumentAs" | "importGeometry" | "print";
 
 export interface ShortcutAction {
   id: ShortcutActionId;
@@ -19,6 +19,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "saveDocument", label: "Save document", commandId: "doc.save" },
   { id: "saveDocumentAs", label: "Save document as", commandId: "doc.save-as" },
   { id: "importGeometry", label: "Import geometry", commandId: "file.import" },
+  { id: "print", label: "Print", commandId: "doc.print" },
 ];
 
 export const DEFAULT_SHORTCUT_KEYS: Record<ShortcutActionId, string> = {
@@ -31,6 +32,7 @@ export const DEFAULT_SHORTCUT_KEYS: Record<ShortcutActionId, string> = {
   saveDocument: "ctrl+S",
   saveDocumentAs: "ctrl+shift+S",
   importGeometry: "ctrl+shift+O",
+  print: "ctrl+P",
 };
 
 /**

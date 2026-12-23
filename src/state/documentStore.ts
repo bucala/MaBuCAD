@@ -10,7 +10,9 @@ import type {
   DrawingDatumData,
   DrawingDimensionData,
   DrawingGdtData,
+  DrawingBalloonData,
   DrawingHoleCalloutData,
+  DrawingItem,
   DrawingNoteData,
   DrawingOrdinateChainData,
   DrawingSheetData,
@@ -328,7 +330,8 @@ interface DocumentStore {
   /** Relayouts the standard set and linked descendants, with their annotations, in one step. */
   layoutDrawingViews: (method: ProjectionMethod) => void;
   deleteDrawingView: (id: string) => void;
-  addDrawingView: (view: DrawingViewData) => void;
+  /** `refreshed` is what else reading the source for the view has brought up to date. */
+  addDrawingView: (view: DrawingViewData, refreshed?: Pick<DrawingSheetData, "items" | "tables">) => void;
   addDrawingNote: (note: Omit<DrawingNoteData, "id">) => string;
   updateDrawingNote: (id: string, patch: Partial<Omit<DrawingNoteData, "id">>) => void;
   deleteDrawingNote: (id: string) => void;
@@ -375,8 +378,13 @@ interface DocumentStore {
   updateDrawingHoleCallout: (id: string, patch: Partial<Omit<DrawingHoleCalloutData, "id">>) => void;
   deleteDrawingHoleCallout: (id: string) => void;
 
+  /** `annotation.balloon` and `annotation.auto-balloon`. Returns the new ids. */
+  addDrawingBalloons: (balloons: Omit<DrawingBalloonData, "id">[]) => string[];
+  updateDrawingBalloon: (id: string, patch: Partial<Omit<DrawingBalloonData, "id">>) => void;
+  deleteDrawingBalloon: (id: string) => void;
+
   /** `table.bom`/`table.hole`'s own data. */
-  addDrawingTable: (table: Omit<DrawingTableData, "id">) => string;
+  addDrawingTable: (table: Omit<DrawingTableData, "id">, items?: DrawingItem[]) => string;
   updateDrawingTable: (id: string, patch: Partial<Omit<DrawingTableData, "id">>) => void;
   deleteDrawingTable: (id: string) => void;
 
@@ -912,14 +920,19 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
         if (!document.drawing) return document;
         return {
           ...document,
-          drawing: { ...document.drawing, views: document.drawing.views.filter((view) => view.id !== id) },
+          drawing: {
+            ...document.drawing,
+            views: document.drawing.views.filter((view) => view.id !== id),
+            // A number pointing at a view that isn't there means nothing.
+            balloons: document.drawing.balloons?.filter((balloon) => balloon.parentViewId !== id),
+          },
         };
       }),
 
-    addDrawingView: (view) =>
+    addDrawingView: (view, refreshed) =>
       commit((document) => {
         if (!document.drawing) return document;
-        const drawing = document.drawing;
+        const drawing = { ...document.drawing, ...refreshed };
         const added = [...drawing.views, view];
         const views = view.kind === "standard"
           ? repositionStandardViews(added, drawing.projectionMethod ?? DEFAULT_PROJECTION_METHOD)
@@ -1233,13 +1246,55 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
         };
       }),
 
-    addDrawingTable: (table) => {
+    addDrawingBalloons: (balloons) => {
+      const added = balloons.map((balloon) => ({ ...balloon, id: nextId("balloon") }));
+      commit((document) => {
+        if (!document.drawing || added.length === 0) return document;
+        return {
+          ...document,
+          drawing: { ...document.drawing, balloons: [...(document.drawing.balloons ?? []), ...added] },
+        };
+      });
+      return added.map(({ id }) => id);
+    },
+
+    updateDrawingBalloon: (id, patch) =>
+      commit((document) => {
+        if (!document.drawing) return document;
+        return {
+          ...document,
+          drawing: {
+            ...document.drawing,
+            balloons: document.drawing.balloons?.map((balloon) =>
+              balloon.id === id ? { ...balloon, ...patch } : balloon,
+            ),
+          },
+        };
+      }),
+
+    deleteDrawingBalloon: (id) =>
+      commit((document) => {
+        if (!document.drawing) return document;
+        return {
+          ...document,
+          drawing: {
+            ...document.drawing,
+            balloons: document.drawing.balloons?.filter((balloon) => balloon.id !== id),
+          },
+        };
+      }),
+
+    addDrawingTable: (table, items) => {
       const id = nextId("table");
       commit((document) => {
         if (!document.drawing) return document;
         return {
           ...document,
-          drawing: { ...document.drawing, tables: [...(document.drawing.tables ?? []), { ...table, id }] },
+          drawing: {
+            ...document.drawing,
+            ...(items && { items }),
+            tables: [...(document.drawing.tables ?? []), { ...table, id }],
+          },
         };
       });
       return id;

@@ -11,7 +11,14 @@ import { useGeometryStore } from "@/state/geometryStore";
 import { checkIsCurrent, useInterferenceStore } from "@/state/interferenceStore";
 import type { AssemblyData } from "@/types/document";
 
-import { runInsertBomTable, runInsertModelView, runPlaceModelView, runUpdateViews } from "./drawingCommands";
+import {
+  runCreateProjectedView,
+  runInsertBomTable,
+  runInsertModelView,
+  runPlaceModelView,
+  runUpdateViews,
+} from "./drawingCommands";
+import { autoBalloons, balloonNumber } from "./balloons";
 import { closeInterferenceCheck, runInterferenceCheck } from "./interferenceCommands";
 
 vi.mock("@/io/files", async (original) => ({
@@ -162,6 +169,68 @@ describe("a drawing of an assembly", () => {
     await runUpdateViews();
     expect(toast()).toBe("Views updated");
     expect(front().width).toBeCloseTo(104, 3);
+  });
+
+  const numbers = () => sheet().balloons!.map(({ componentId }) => balloonNumber(sheet().items, componentId));
+  const addAll = () => {
+    const { balloons, hidden } = autoBalloons(front(), sheet().items!, sheet().balloons ?? [], { width: 420, height: 297 });
+    store().addDrawingBalloons(balloons);
+    return { added: balloons.length, hidden };
+  };
+
+  it("numbers each part once, the same as the parts list does", async () => {
+    await insertView();
+    expect(addAll()).toEqual({ added: 2, hidden: 0 });
+    expect(addAll()).toEqual({ added: 0, hidden: 0 });
+    expect([...numbers()].sort()).toEqual([1, 2]);
+    // The first plate lies behind the block, so the number goes to the other one.
+    expect(sheet().balloons!.map(({ componentId }) => componentId).sort()).toEqual(["2", "3"]);
+
+    // A part inserted before them shifts the list; a new view reads it for everything.
+    await runInsertBomTable();
+    files["/parts/Pin.mabucad"] = plateText(5);
+    saveAssembly([component("9", "Pin", 0, 60), component("2", "Block", 0, 10), component("3", "Plate", 60, 0)]);
+    await runCreateProjectedView(front(), "top");
+    expect(sheet().tables![0]!.rows.map((row) => row[1])).toEqual(["PART NAME", "Pin", "Block", "Plate"]);
+    expect([...numbers()].sort()).toEqual([2, 3]);
+    // All of it one step back.
+    store().undo();
+    expect(sheet().views).toHaveLength(1);
+    expect(sheet().tables![0]!.rows.map((row) => row[1])).toEqual(["PART NAME", "Plate", "Block"]);
+  });
+
+  it("keeps balloons on their parts when the assembly changes", async () => {
+    await insertView();
+    addAll();
+    const on = (id: string) => sheet().balloons!.find(({ componentId }) => componentId === id)!;
+    const before = { block: on("2"), plate: on("3") };
+
+    // The second plate moves away; the block is replaced.
+    files["/parts/Pin.mabucad"] = plateText(5);
+    saveAssembly([component("1", "Plate", 0, 0), component("3", "Plate", 160, 0), component("4", "Pin", 0, 10)]);
+    await runUpdateViews();
+    expect(toast()).toBe("Views updated");
+    expect(front().width).toBeCloseTo(200, 3);
+    expect(on("3").anchorX).toBeGreaterThan(front().x + 60); // the plate now covers x 160–200
+    expect(on("3").anchorX).not.toBe(before.plate.anchorX);
+    expect(on("3").labelX).toBe(before.plate.labelX);
+    expect(on("2")).toEqual(before.block);
+    expect(balloonNumber(sheet().items, "3")).toBe(1);
+    expect(balloonNumber(sheet().items, "2")).toBeNull();
+
+    // They go along with their view, and away with it.
+    store().moveDrawingView(front().id, front().x + 10, front().y);
+    expect(on("3").labelX).toBeCloseTo(before.plate.labelX + 10, 6);
+    store().deleteDrawingView(front().id);
+    expect(sheet().balloons).toEqual([]);
+  });
+
+  it("redraws an unchanged assembly when its views can't be numbered yet", async () => {
+    await insertView();
+    store().setDrawingSheet({ ...sheet(), items: undefined, views: [{ ...front(), itemMap: undefined }] });
+    await runUpdateViews();
+    expect(toast()).toBe("Views updated");
+    expect(addAll().added).toBe(2);
   });
 
   it("refuses to draw it with a part missing, but still lists every part", async () => {

@@ -98,8 +98,11 @@ async function savedSheet(page: Page): Promise<DrawingSheetData> {
 /** Pick real rendered rectangle corners, independently of the application's picking math.
  * The source part is the actual prism built by buildAndSavePart, never a fixture cache. */
 async function renderedCorner(page: Page, viewId: string, right = false) {
-  const rect = await page.locator(`svg[data-view-id="${viewId}"]`).boundingBox();
-  if (!rect) throw new Error("The drawing view is not rendered");
+  // Not Playwright's `boundingBox`, which counts the width of the lines in.
+  const rect = await page.locator(`svg[data-view-id="${viewId}"]`).evaluate((element) => {
+    const { x, y, width } = element.getBoundingClientRect();
+    return { x, y, width };
+  });
   return { x: rect.x + (right ? rect.width : 0), y: rect.y };
 }
 
@@ -290,6 +293,10 @@ test("zoomed and panned drawing picks create real dimensions and view alignment 
 test("horizontal sections and horizontal-axis auxiliary views start in their source column", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   await enforceCsp(page, baseURL, SHIPPED_CSP);
+  // The real one would wait for somebody to answer the print dialog.
+  await page.addInitScript(() => {
+    window.print = () => document.documentElement.setAttribute("data-print-called", "");
+  });
   await page.goto("/");
   const partPath = await buildAndSavePart(page);
   await insertModelViews(page, partPath);
@@ -331,4 +338,30 @@ test("horizontal sections and horizontal-axis auxiliary views start in their sou
   for (const derived of [section, auxiliary]) {
     expect(moved.views.find((view) => view.id === derived.id)!.x).toBeCloseTo(front.x + 5);
   }
+
+  // Printed at its true size, whatever the zoom on screen, without the selection around the
+  // view just dragged.
+  await page.getByRole("button", { name: "Print / PDF" }).click();
+  await expect(page.locator("html[data-print-called]")).toHaveCount(1);
+  await page.emulateMedia({ media: "print" });
+  const paper = page.getByTestId("sheet-print");
+  const onPaper = await paper.locator(`svg[data-view-id="${front.id}"]`).evaluate((element) => {
+    const mm = (px: number) => (px * 25.4) / 96;
+    const { x, y, width } = element.getBoundingClientRect();
+    return { x: mm(x), y: mm(y), width: mm(width) };
+  });
+  expect(onPaper.width).toBeCloseTo(front.width * front.scale, 1);
+  expect(onPaper.x).toBeCloseTo(front.x + 5 - (front.width * front.scale) / 2, 1);
+  expect(onPaper.y).toBeCloseTo(front.y - (front.height * front.scale) / 2, 1);
+  await expect(paper.locator('[class*="Selected"], [class*="Active"]')).toHaveCount(0);
+  await expect(paper.locator('[fill="url(#print-section-hatch)"]').first()).toBeAttached();
+  await expect(page.locator("#print-section-hatch")).toHaveCount(1);
+
+  // One page exactly the size of an A3 sheet, in points; and nothing stays behind.
+  const pdf = (await page.pdf({ preferCSSPageSize: true })).toString("latin1");
+  expect(pdf.match(/\/Type \/Page\b/g)).toHaveLength(1);
+  const [width, height] = /\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/.exec(pdf)!.slice(1).map(Number);
+  expect(Math.abs(width! - (420 / 25.4) * 72)).toBeLessThan(1);
+  expect(Math.abs(height! - (297 / 25.4) * 72)).toBeLessThan(1);
+  await expect(paper).toHaveCount(0);
 });

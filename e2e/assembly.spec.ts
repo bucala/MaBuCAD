@@ -220,9 +220,30 @@ test("an assembly is checked for overlaps, exported and drawn with its parts lis
   await page.getByTestId("ribbon").getByRole("tab", { name: "Drawing" }).click();
   await ribbonButton(page, "Bill of Materials").click();
   await (await again).setFiles(assemblyPath);
-  await expect(page.getByText("BILL OF MATERIALS")).toBeVisible();
+  await expect(page.getByText("BILL OF MATERIALS", { exact: true })).toBeVisible();
+
+  // Two copies of one part get one number between them; more are added by hand.
+  const view = page.locator("svg[data-view-id]");
+  const box = (await view.boundingBox())!;
+  const balloons = page.getByTestId("balloon");
+  await ribbonButton(page, "Auto Balloon").click();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(balloons).toHaveText(["1"]);
+  await ribbonButton(page, "Balloon").click();
+  await page.mouse.click(box.x + box.width * 0.2, box.y + box.height * 0.3);
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.7);
+  await expect(balloons).toHaveText(["1", "1", "1"]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Delete");
+  await expect(balloons).toHaveCount(2);
+  await balloons.first().getByText("1").locator("..").hover();
+  await page.mouse.down();
+  await page.mouse.move(box.x - 100, box.y - 60, { steps: 4 });
+  await page.mouse.up();
   const saved = JSON.parse(readFileSync((await (await saveDocumentAs(page)).path())!, "utf8")) as {
-    document: { drawing: { tables: { rows: string[][] }[] } };
+    document: { drawing: { tables: { rows: string[][] }[]; balloons: { labelY: number; anchorY: number }[] } };
   };
+  expect(saved.document.drawing.balloons).toHaveLength(2);
+  expect(saved.document.drawing.balloons[0]!.labelY).toBeLessThan(saved.document.drawing.balloons[0]!.anchorY - 10);
   expect(saved.document.drawing.tables[0]!.rows.slice(1).map((row) => [row[0], row[3]])).toEqual([["1", "2"]]);
 });

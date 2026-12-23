@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import type { ProjectedViews } from "@/kernel/drawingProjection";
-import type { DrawingSourceStamp, ScreenAxis } from "@/types/document";
+import type { DrawingItem, DrawingSourceStamp, ScreenAxis } from "@/types/document";
 
 /** Insert Model View: every direction is already projected (cheap — `rebuildAndProjectPart`
  * always computes all seven), waiting for the user to pick which one becomes the drawing's
@@ -13,6 +13,14 @@ export interface ModelViewPickerState {
   sourceStamp: DrawingSourceStamp | undefined;
   sourceContentHash: string;
   views: ProjectedViews;
+  items?: DrawingItem[];
+}
+
+export interface SheetPrintJob {
+  sheet: SVGSVGElement;
+  /** Paper size, mm. */
+  width: number;
+  height: number;
 }
 
 /**
@@ -26,6 +34,7 @@ export interface ModelViewPickerState {
  * `DrawingSheet.tsx`'s `handleBackgroundClick`). "section", "detail", "auxiliary", "crop",
  * and "broken" each need a source view picked first, then their own overlay is configured
  * before confirming.
+ * "balloon" numbers one part per click and stays armed; "auto-balloon" needs a view.
  * "smart-dimension" needs two picked points (see `dimensionFirstPoint` below); "ordinate"
  * needs a datum pick followed by any number of further point picks added to the same chain.
  */
@@ -44,7 +53,9 @@ export type DrawingTool =
   | "datum"
   | "gdt"
   | "surface-finish"
-  | "weld";
+  | "weld"
+  | "balloon"
+  | "auto-balloon";
 
 interface DrawingToolStore {
   tool: DrawingTool;
@@ -134,6 +145,13 @@ interface DrawingToolStore {
    * go through this, so nothing but `setTool`/`pickXSource` ever needs to remember every
    * field above. */
   resetPicking: () => void;
+
+  /** Bumped by `doc.print` on a Drawing; `DrawingSheet.tsx` answers with `sheetPrint`. */
+  printRequest: number;
+  requestPrint: () => void;
+  /** A clean copy of the sheet waiting for `SheetPrint.tsx` to print it. */
+  sheetPrint: SheetPrintJob | null;
+  setSheetPrint: (job: SheetPrintJob | null) => void;
 
   /** Sheet-level zoom/pan, applied as a CSS transform on the rendered `<svg>` in
    * `DrawingSheet.tsx` (`translate(panX, panY) scale(zoom)`, in on-screen CSS px) rather
@@ -239,6 +257,11 @@ export const useDrawingToolStore = create<DrawingToolStore>((set) => ({
   startOrdinateChain: (chainId, axis) => set({ ordinateChainId: chainId, ordinateAxis: axis }),
 
   resetPicking: () => set({ tool: "select", ...PICKING_RESET }),
+
+  printRequest: 0,
+  requestPrint: () => set((state) => ({ printRequest: state.printRequest + 1 })),
+  sheetPrint: null,
+  setSheetPrint: (sheetPrint) => set({ sheetPrint }),
 
   zoom: 1,
   panX: 0,

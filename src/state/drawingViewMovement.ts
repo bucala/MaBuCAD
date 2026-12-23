@@ -53,5 +53,6 @@ export function withDrawingViewPositions(drawing: DrawingSheetData, views: Drawi
     surfaceFinishes: shiftBound(drawing.surfaceFinishes, shiftLeader),
     welds: shiftBound(drawing.welds, shiftLeader),
     holeCallouts: shiftBound(drawing.holeCallouts, shiftLeader),
+    balloons: shiftBound(drawing.balloons, shiftLeader),
   };
 }

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 
 import { CloseDocumentsDialog } from "@/components/document/CloseDocumentsDialog";
 import { AppShell } from "@/components/layout/AppShell";
+import { SheetPrint } from "@/components/drawing/SheetPrint";
 import { PrintOverlay } from "@/components/PrintOverlay";
 import { useAssemblySync } from "@/hooks/useAssemblySync";
 import { useAutosave } from "@/hooks/useAutosave";
@@ -57,6 +58,7 @@ export default function App() {
       <AppShell />
       <CloseDocumentsDialog />
       <PrintOverlay />
+      <SheetPrint />
     </>
   );
 }

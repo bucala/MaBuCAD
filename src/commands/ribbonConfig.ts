@@ -40,6 +40,8 @@ import {
   MoveHorizontal,
   MoveVertical,
   Percent,
+  Hash,
+  ListOrdered,
   Printer,
   Puzzle,
   RefreshCw,
@@ -90,7 +92,7 @@ export const RIBBON_TABS: RibbonTab[] = [
           { id: "doc.open", label: "Open", icon: FolderOpen, size: "small", description: "Open an existing document" },
           { id: "doc.save", label: "Save", icon: Save, size: "small", description: "Save the active document" },
           { id: "doc.save-as", label: "Save As", icon: SaveAll, size: "small", description: "Save the active document to a new location" },
-          { id: "doc.print", label: "Print", icon: Printer, size: "small", description: "Print the current 3D view" },
+          { id: "doc.print", label: "Print", icon: Printer, size: "small", description: "Print the current 3D view, or a drawing at its true size (also to PDF)" },
         ],
       },
       {
@@ -340,6 +342,8 @@ export const RIBBON_TABS: RibbonTab[] = [
         label: "Tables",
         items: [
           { id: "table.bom", label: "Bill of Materials", icon: Columns3, size: "small", description: "List the parts of the part or assembly shown, or refresh the list already inserted" },
+          { id: "annotation.balloon", label: "Balloon", icon: Hash, size: "small", description: "Click a part in an assembly view to point its item number at it" },
+          { id: "annotation.auto-balloon", label: "Auto Balloon", icon: ListOrdered, size: "small", description: "Click an assembly view to number every part in it that has no balloon yet" },
           { id: "table.hole", label: "Hole Table", icon: Grid3x3, size: "small", description: "Insert an ordinate-referenced hole table" },
         ],
       },

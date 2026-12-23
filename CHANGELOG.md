@@ -7,6 +7,28 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Item balloons and drawings on paper (v0.40.0)
+
+### Added
+- **Balloon** on the Drawing tab: click a part in a view of an assembly and its item number
+  points at it. **Auto Balloon** numbers every part of a view that has none yet.
+- Balloons belong to the part, not to a number. When the assembly changes, Update Views, Bill
+  of Materials or adding a view renumbers the table and all balloons together. A balloon whose
+  part was removed turns into a red question mark.
+- **Print / PDF for drawings**, from the sheet's toolbar, the Home tab or Ctrl+P. The page is
+  exactly the size of the sheet, so a 1:1 view measures true on paper. Lines and text stay
+  vector, and selections and open tools are left out.
+
+### Fixed
+- A section cut along a horizontal line in a Front view had no hatching unless the cut went
+  through the origin.
+- Outlines in drawing views looked dashed on screen when a hidden edge ran under them.
+
+### Good to know
+- To save a PDF, choose it as the printer in the print dialog. Keep the scale at 100 %.
+- Assembly views made by older versions need Update Views once before they can be numbered;
+  their sections and other derived views have to be created again.
+
 ## 2026-12-23 — Interference, assembly export and parts list (v0.39.0)
 
 ### Added
