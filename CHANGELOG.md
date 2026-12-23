@@ -7,6 +7,29 @@ per feedback round so the in-app version number is a quick way to tell whether a
 build actually contains a given round's work — see the entry below), so entries are grouped
 by date and by the commit that introduced them instead of by release tag.
 
+## 2026-12-23 — Drawing views face the right way (v0.41.0)
+
+### Fixed
+- **Top and Bottom were swapped**, Right and Left lay on their side, Back was upside down and
+  Isometric looked from below. Every view now shows its own side of the model from outside,
+  and the side views stand as high as the front view and level with it.
+- **Sections** are seen from the side that was cut away on every view, turned like the view
+  they were made from and level with it. Cuts made on Left, Bottom and Back views now go
+  where the line was drawn.
+- Section hatching was drawn below the section instead of on its cut face.
+- A main view other than Front keeps its direction: Update Views used to turn it into the
+  front view, and the views projected from it did not fit it.
+
+### Changed
+- Update Views also redraws sections and auxiliary, detail, crop and broken views.
+
+### Existing drawings
+- They open unchanged, with a mark on Update Views. Run it once to turn the views; new views
+  can be added after that. Undo brings the old ones back.
+- **Check them afterwards.** Dimensions, notes and other annotations stay where they were on
+  the sheet, and detail, crop and broken views keep their place in a view that may have
+  turned.
+
 ## 2026-12-23 — Item balloons and drawings on paper (v0.40.0)
 
 ### Added

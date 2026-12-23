@@ -10,15 +10,15 @@ import { useTranslation } from "@/i18n/useTranslation";
 import { statAtPath } from "@/io/files";
 import { nearestVertex, sheetPointFromClientRect, viewScaleFor } from "@/kernel/drawingGeometry";
 import { itemAt } from "@/kernel/itemMap";
-import { sectionArrowSign } from "@/kernel/drawingProjection";
 import { viewsAreStale } from "@/kernel/drawingStaleness";
+import { hasOldViewDirections, isSquareView, lineOfCut, viewAxes } from "@/kernel/viewAxes";
 import { useDocumentStore } from "@/state/documentStore";
 import { useDrawingToolStore } from "@/state/drawingToolStore";
 import { useGeometryStore } from "@/state/geometryStore";
 import { DEFAULT_SHEET_FORMAT_ID, useTemplateStore } from "@/state/templateStore";
 import { paperDimensions } from "@/types/drawingTemplates";
 import type { BorderTemplate, SheetFormat, TitleBlockField, TitleBlockTemplate } from "@/types/drawingTemplates";
-import type { DrawingNoteData, DrawingViewData } from "@/types/document";
+import type { DrawingNoteData, DrawingViewData, StandardProjectionKind } from "@/types/document";
 
 import { AuxiliaryOverlay } from "./AuxiliaryOverlay";
 import { BalloonView } from "./BalloonAnnotations";
@@ -78,12 +78,6 @@ const SHEET_SCALE = 2.5;
  * body's own contour, so the frame reads as "this view is active" instead of doubling as
  * an outline of whatever happens to be at the view's own edge. */
 const ACTIVE_FRAME_MARGIN = 15;
-
-/** Views only Front/Top/Right standard views can take a Section cut from — Iso's projection
- * axes aren't world-axis-aligned, and a derived view has no stable source plane of its own. */
-function isSectionable(view: DrawingViewData): boolean {
-  return (!view.kind || view.kind === "standard") && view.projection !== "iso";
-}
 
 /**
  * A hand-torn-looking closed circle, ISO 128's own "continuous freehand thin line" break
@@ -338,15 +332,28 @@ const SECTION_ARROW_WIDTH = 2;
  * values captured when the cut line was originally placed (`types/document.ts`'s
  * `DrawingViewData.section`'s own doc comment).
  */
-function SectionCutMarkView({ sourceView, section }: { sourceView: DrawingViewData; section: NonNullable<DrawingViewData["section"]> }) {
+function SectionCutMarkView({
+  sourceView,
+  section,
+  mainDirection,
+}: {
+  sourceView: DrawingViewData;
+  section: NonNullable<DrawingViewData["section"]>;
+  mainDirection: StandardProjectionKind | undefined;
+}) {
   const width = sourceView.width * sourceView.scale;
   const height = sourceView.height * sourceView.scale;
   const left = sourceView.x - width / 2;
   const top = sourceView.y - height / 2;
   const scaledPosition = section.localScreenPosition * sourceView.scale;
-  const arrowSign = sectionArrowSign(section.orientation, section.keepPositiveSide);
-
   const vertical = section.orientation === "vertical";
+  // Towards the half that is kept, on a screen where Y runs down. An old sheet's views had
+  // the world's axes for their own, whichever way they looked.
+  const keepIncreasing = mainDirection
+    ? lineOfCut(viewAxes(sourceView.projection, mainDirection), section)?.keepIncreasing
+    : section.keepPositiveSide;
+  const arrowSign = keepIncreasing === vertical ? 1 : -1;
+
   const lineX1 = vertical ? left + scaledPosition : left - SECTION_MARK_OVERHANG;
   const lineX2 = vertical ? left + scaledPosition : left + width + SECTION_MARK_OVERHANG;
   const lineY1 = vertical ? top - SECTION_MARK_OVERHANG : top + scaledPosition;
@@ -1004,6 +1011,7 @@ export function DrawingSheet() {
   const sourcePart = drawing?.sourcePart ?? null;
   const sourcePartPath = sourcePart?.path;
   const sourceStamp = drawing?.sourceStamp;
+  const oldDirections = drawing !== undefined && hasOldViewDirections(drawing);
   const titleBlockValues = drawing?.titleBlockValues ?? {};
   const projectionMethod = drawing?.projectionMethod ?? DEFAULT_PROJECTION_METHOD;
 
@@ -1469,7 +1477,12 @@ export function DrawingSheet() {
             className={`${styles.toolbarButton}${viewsStale ? ` ${styles.toolbarButtonStale}` : ""}`}
             onClick={() => runCommand("drawing.update-views")}
             title={
-              viewsStale
+              oldDirections
+                ? t(
+                    "drawing.oldDirectionsTitle",
+                    "This drawing is from an older version, which drew some views facing the wrong way — Update Views draws them again. Check the dimensions and details on them afterwards.",
+                  )
+                : viewsStale
                 ? t(
                     "drawing.viewsStaleTitle",
                     "The referenced part changed since these views were projected — Update Views re-projects them from the current geometry.",
@@ -1477,7 +1490,7 @@ export function DrawingSheet() {
                 : undefined
             }
           >
-            {viewsStale && <span className={styles.staleDot} aria-hidden="true" />}
+            {(viewsStale || oldDirections) && <span className={styles.staleDot} aria-hidden="true" />}
             <RotateCw size={14} strokeWidth={1.75} />
             {t("drawing.update-views", "Update Views")}
           </button>
@@ -1643,14 +1656,13 @@ export function DrawingSheet() {
               selected={view.id === selectedViewId}
               active={view.id === activeViewId}
               pickable={
-                (tool === "section" && !sectionSourceViewId && isSectionable(view)) ||
+                (tool === "section" && !sectionSourceViewId && isSquareView(view, drawing?.mainDirection)) ||
                 (tool === "detail" && !detailSourceViewId) ||
                 tool === "auto-balloon" ||
                 (tool === "projected" && !projectedSourceViewId && view.kind === "standard") ||
                 (tool === "auxiliary" &&
                   !auxiliarySourceViewId &&
-                  view.kind === "standard" &&
-                  view.projection !== "iso") ||
+                  isSquareView(view, drawing?.mainDirection)) ||
                 // Crop sources are limited to views whose cached paths flip against their
                 // *own* height: a detail view's cache needs `detailOf.sourceHeight` and a
                 // broken view's mask would be silently dropped by the crop's plain copy.
@@ -1694,7 +1706,7 @@ export function DrawingSheet() {
             views
               .filter((view) => view.kind === "section" && view.section?.sourceViewId === sourceView.id)
               .map((sectionView) => (
-                <SectionCutMarkView key={`cut-${sectionView.id}`} sourceView={sourceView} section={sectionView.section!} />
+                <SectionCutMarkView key={`cut-${sectionView.id}`} sourceView={sourceView} section={sectionView.section!} mainDirection={drawing?.mainDirection} />
               )),
           )}
           {views.map((sourceView) =>

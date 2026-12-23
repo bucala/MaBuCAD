@@ -1,5 +1,5 @@
-import { drawProjection, FaceFinder, lookFromPlane, makeBaseBox, ProjectionCamera } from "replicad";
-import type { AnyShape, Face, PlaneName, ProjectionPlane, Wire } from "replicad";
+import { drawProjection, FaceFinder, makeBaseBox, ProjectionCamera } from "replicad";
+import type { AnyShape, Face, PlaneName, Wire } from "replicad";
 
 import { resolveTapDrill } from "@/data/holeResolution";
 import type { TappedStandardId } from "@/data/holeStandards";
@@ -9,21 +9,21 @@ import type {
   DrawingHoleCalloutMetadata,
   DrawingHoleTargetData,
   DrawingItemMap,
-  DrawingProjectionKind,
   ScreenAxis,
   StandardProjectionKind,
 } from "@/types/document";
 
 import type { AssembledModel } from "./assemblyShape";
 import { fitCircle } from "./drawingGeometry";
-import { buildItemMap, type SectionCut } from "./itemMap";
+import { buildItemMap } from "./itemMap";
 import { initKernel } from "./occ";
 import { getCurrentShape, rebuildDocumentSync } from "./rebuild";
+import { sectionAxes, viewAxes, type SectionCut, type ViewAxes } from "./viewAxes";
 
 /** One projected view's geometry, in the part's own millimetre space, shifted to land at
  * (0, 0) — see `projectOne`'s own doc comment for why — with `originX`/`originY`
  * preserving the shift so a view's own local coordinates can still be mapped back to the
- * part's real world space (`sectionAxisAndOffset` below is what that's for). */
+ * part's real world space, which is how a section line becomes a cutting plane. */
 export interface ProjectedGeometry {
   visiblePaths: string[];
   hiddenPaths: string[];
@@ -46,62 +46,17 @@ export interface ProjectedGeometry {
 
 export type ProjectedViews = Record<StandardProjectionKind, ProjectedGeometry>;
 
-/** The three standard views a section cut can be taken from — unlike Front/Top/Right,
- * Isometric's projection axes aren't world-axis-aligned, so a horizontal/vertical cut
- * line drawn on it wouldn't correspond to a flat world-space cutting plane. */
-export type OrthoProjection = "front" | "top" | "right";
 /** The screen axis an auxiliary camera is tilted around — the same axis concept
  * `ScreenAxis` (`types/document.ts`) persists for section/broken metadata. */
 export type AuxiliaryTiltAxis = ScreenAxis;
-
-/**
- * Maps this app's own Front/Top/Right/Back/Bottom/Left view labels onto the replicad
- * camera that actually looks straight at that labelled face.
- *
- * replicad's own six named `ProjectionPlane`s (`"front"|"top"|"bottom"|"left"|"right"|
- * "back"`) are a *fixed, Z-up* camera rig (its own doc-commented basis: Front looks down
- * world −Y, Top down world −Z, Right down world −X) that has nothing to do with which
- * plane this app calls "Front"/"Top"/"Right" in `REFERENCE_PLANES` (`constants.ts`) — a
- * *Y-up* rig, where Front's own normal is world +Z, Top's is world +Y, Right's is world
- * +X (the same basis `sketch/planeBasis.ts` and `kernel/rebuild.ts`'s `replicadPlaneFor`
- * use for every sketch-based feature). Before this map existed, every view here used
- * replicad's literal same-named string — so a feature built on *this app's* Top plane
- * (normal +Y) projected edge-on under replicad's own `"top"` camera (which looks along Z)
- * and only showed up undistorted under its `"front"`/`"back"` cameras (which look along
- * Y) — i.e. a part sketched on this app's Top plane appeared in the drawing's Front view,
- * not its Top view.
- *
- * Verified against the real kernel, not derived by hand: an asymmetric L-profile was
- * built on each reference plane and projected through all six of replicad's own named
- * cameras, picking for each app-facing label whichever of the two candidates that look
- * straight along that plane's own normal axis renders the profile with its own local
- * in-plane axis landing on-screen *unmirrored* (`lookFromPlane("bottom").xAxis` etc. read
- * back directly, not assumed) — the same reasoning `sectionAxisAndOffset`/
- * `sectionArrowSign` below build on, which is why their own per-view formulas come out
- * uniformly simple (every local coordinate maps straight onto its world axis, no sign
- * flips) once routed through this same table.
- */
-const APP_TO_REPLICAD_PLANE: Record<Exclude<StandardProjectionKind, "iso">, ProjectionPlane> = {
-  front: "bottom",
-  back: "top",
-  top: "front",
-  bottom: "back",
-  right: "left",
-  left: "right",
-};
 
 /** Guards against a degenerate view (an empty/near-planar projection) collapsing to a
  * zero-size bounding box, which would make an SVG `viewBox` invalid. */
 const MIN_VIEW_SIZE = 1;
 
-/** A conventional isometric camera — replicad has no named shortcut for one (its own
- * `ProjectionPlane` union only covers the axis-aligned faces), so this is built the same
- * way `lookFromPlane` builds any other: a position and a viewing direction, here both the
- * standard (1, -1, 1) corner. Built lazily (not at module scope) because `ProjectionCamera`
- * is WASM-backed and the kernel isn't loaded until the first `rebuildDocument` call below. */
-function isometricCamera(): ProjectionCamera {
-  return new ProjectionCamera([1, -1, 1], [1, -1, 1]);
-}
+/** Replicad's own named planes belong to a Z-up world, so every camera is made from axes.
+ * Not at module scope: it is WASM-backed, and the kernel loads later. */
+const cameraFor = ({ xAxis, direction }: Pick<ViewAxes, "xAxis" | "direction">) => new ProjectionCamera([0, 0, 0], direction, xAxis);
 
 /** `Drawing.toSVGPaths()` returns a flat `string[]` for a single blueprint but a nested
  * `string[][]` once a projection has more than one disjoint loop (e.g. a part with a
@@ -124,9 +79,9 @@ function flattenPaths(paths: string[] | string[][]): string[] {
  */
 function projectOne(
   { shape, parts }: { shape: AnyShape; parts?: AssembledModel["parts"] },
-  camera: ProjectionPlane | ProjectionCamera,
+  axes: ViewAxes,
 ): ProjectedGeometry {
-  const { visible, hidden } = drawProjection(shape, camera);
+  const { visible, hidden } = drawProjection(shape, cameraFor(axes));
 
   const box = visible.boundingBox;
   box.add(hidden.boundingBox);
@@ -141,38 +96,23 @@ function projectOne(
     height,
     originX: minX,
     originY: minY,
-    itemMap: itemMapFor(parts, camera, { originX: minX, originY: minY, width, height }),
+    itemMap: parts && buildItemMap(parts, axes, { originX: minX, originY: minY, width, height }),
   };
-}
-
-function itemMapFor(
-  parts: AssembledModel["parts"] | undefined,
-  camera: ProjectionPlane | ProjectionCamera,
-  frame: Parameters<typeof buildItemMap>[2],
-  cut?: SectionCut,
-): DrawingItemMap | undefined {
-  if (!parts) return undefined;
-  const { xAxis, yAxis, direction } = typeof camera === "string" ? lookFromPlane(camera) : camera;
-  const axes = { xAxis: xAxis.toTuple(), yAxis: yAxis.toTuple(), direction: direction.toTuple() };
-  return buildItemMap(parts, axes, frame, cut);
 }
 
 /**
  * Builds a supplementary/auxiliary camera by tilting a standard orthographic camera around
  * one of its screen axes. This deliberately uses a bounded angle rather than pretending the
- * browser can pick an arbitrary B-Rep face: the source view's Front/Top/Right direction is
+ * browser can pick an arbitrary B-Rep face: the source view's own direction is
  * the stable reference, and the resulting view is still a real kernel projection.
  */
-export function auxiliaryCamera(
-  projection: OrthoProjection,
-  tiltAxis: AuxiliaryTiltAxis,
-  angle: number,
-): ProjectionCamera {
-  const base = lookFromPlane(APP_TO_REPLICAD_PLANE[projection]);
-  const axis = tiltAxis === "horizontal" ? base.xAxis : base.yAxis;
-  const rotatedDirection = base.direction.rotate(angle, [0, 0, 0], axis.toTuple());
-  const rotatedXAxis = base.xAxis.rotate(angle, [0, 0, 0], axis.toTuple());
-  return new ProjectionCamera(rotatedDirection.toTuple(), rotatedDirection.toTuple(), rotatedXAxis.toTuple());
+export function auxiliaryAxes(source: ViewAxes, tiltAxis: AuxiliaryTiltAxis, angle: number): ViewAxes {
+  const base = cameraFor(source);
+  const axis = (tiltAxis === "horizontal" ? base.xAxis : base.yAxis).toTuple();
+  const tilted = (["xAxis", "yAxis", "direction"] as const).map((name) =>
+    base[name].rotate(angle, [0, 0, 0], axis).toTuple(),
+  );
+  return { xAxis: tilted[0]!, yAxis: tilted[1]!, direction: tilted[2]! };
 }
 
 /**
@@ -323,7 +263,7 @@ interface HoleProjectionDecoration {
 function holeDecorationsFor(
   geometry: { visiblePaths: string[]; hiddenPaths: string[] },
   sources: HoleProjectionSource[],
-  projection: StandardProjectionKind,
+  viewName: string,
 ): HoleProjectionDecoration {
   const decoration: HoleProjectionDecoration = { threadPaths: [], holeTargets: [] };
   if (sources.length === 0) return decoration;
@@ -340,7 +280,7 @@ function holeDecorationsFor(
     if (!seenTargets.has(targetKey)) {
       seenTargets.add(targetKey);
       decoration.holeTargets.push({
-        id: `${projection}-${source.sourceFeatureId}-${decoration.holeTargets.length}`,
+        id: `${viewName}-${source.sourceFeatureId}-${decoration.holeTargets.length}`,
         cx: circle.cx,
         cy: circle.cy,
         radius: circle.r,
@@ -358,29 +298,30 @@ function holeDecorationsFor(
   return decoration;
 }
 
+/** Every standard view of a sheet whose main view shows the model from `main`. */
 export async function rebuildAndProjectPart(
   document: CadDocument,
   sketches: Record<string, Sketch>,
   assembled?: AssembledModel,
+  main: StandardProjectionKind = "front",
 ): Promise<{ views: ProjectedViews; errors: Record<string, string> } | null> {
   await initKernel();
   const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
 
-  const iso = isometricCamera();
   // All six axis-aligned directions plus Isometric are projected every time, not just
   // whichever four the sheet currently shows — a Projected View (or a projection-method
   // toggle re-laying out an existing set) needs any of the six's own geometry on demand,
   // and re-running the WASM-backed `drawProjection` call seven times instead of four is
   // cheap next to the boolean-cut work a Section view already redoes on every recompute.
   const views: ProjectedViews = {
-    front: projectOne(built, APP_TO_REPLICAD_PLANE.front),
-    top: projectOne(built, APP_TO_REPLICAD_PLANE.top),
-    bottom: projectOne(built, APP_TO_REPLICAD_PLANE.bottom),
-    left: projectOne(built, APP_TO_REPLICAD_PLANE.left),
-    right: projectOne(built, APP_TO_REPLICAD_PLANE.right),
-    back: projectOne(built, APP_TO_REPLICAD_PLANE.back),
-    iso: projectOne(built, iso),
+    front: projectOne(built, viewAxes("front", main)),
+    top: projectOne(built, viewAxes("top", main)),
+    bottom: projectOne(built, viewAxes("bottom", main)),
+    left: projectOne(built, viewAxes("left", main)),
+    right: projectOne(built, viewAxes("right", main)),
+    back: projectOne(built, viewAxes("back", main)),
+    iso: projectOne(built, viewAxes("iso", main)),
   };
 
   const holeSources = holeProjectionSources(document);
@@ -398,12 +339,29 @@ export async function rebuildAndProjectPart(
   return { views, errors: built.errors };
 }
 
+/** Projects along any directions, without what makes them views of a drawing. */
+export async function rebuildAndProjectAlong(
+  document: CadDocument,
+  sketches: Record<string, Sketch>,
+  directions: readonly Pick<ViewAxes, "xAxis" | "direction">[],
+  assembled?: AssembledModel,
+): Promise<ProjectedGeometry[] | null> {
+  await initKernel();
+  const built = rebuildPartShape(document, sketches, assembled);
+  if (!built) return null;
+  return directions.map((direction) => {
+    const camera = cameraFor(direction);
+    const axes = { ...direction, yAxis: camera.yAxis.toTuple() };
+    return projectOne({ shape: built.shape }, axes);
+  });
+}
+
 /** Rebuilds and projects one auxiliary view. Kept separate from the seven standard-view
  * batch because the command creates only one supplementary direction at a time. */
 export async function rebuildAndProjectAuxiliary(
   document: CadDocument,
   sketches: Record<string, Sketch>,
-  projection: OrthoProjection,
+  source: ViewAxes,
   tiltAxis: AuxiliaryTiltAxis,
   angle: number,
   assembled?: AssembledModel,
@@ -412,70 +370,16 @@ export async function rebuildAndProjectAuxiliary(
   const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
 
-  const geometry = projectOne(built, auxiliaryCamera(projection, tiltAxis, angle));
+  const geometry = projectOne(built, auxiliaryAxes(source, tiltAxis, angle));
   const sources = holeProjectionSources(document);
   if (sources.length === 0) return geometry;
 
-  const decoration = holeDecorationsFor(geometry, sources, projection);
+  const decoration = holeDecorationsFor(geometry, sources, "auxiliary");
   return {
     ...geometry,
     threadPaths: decoration.threadPaths,
     holeTargets: decoration.holeTargets,
   };
-}
-
-/**
- * Which world axis a horizontal or vertical section cut line is perpendicular to, and the
- * world-space offset along it, given a click at `(u, v)` in a Front/Top/Right view's own
- * projected space (`projectOne`'s un-normalised (u, v) — i.e. the view's `originX/Y` plus
- * a local coordinate, *not* the sheet-rendered, Y-flipped-for-SVG one).
- *
- * Derived from the real camera each of this app's own Front/Top/Right views now actually
- * uses (`APP_TO_REPLICAD_PLANE`, read via `lookFromPlane`, not assumed): App-Front's own
- * (xAxis, yAxis) are (world X, world Y); App-Top's are (world X, world Z); App-Right's are
- * (world Y, world Z) — every one of them a bare axis with no sign flip, by construction
- * (`APP_TO_REPLICAD_PLANE`'s own doc comment explains why: each was picked specifically
- * because it lands unmirrored). A *vertical* cut line holds the view's local `u` constant,
- * so its plane's normal is the axis `u` maps to; a *horizontal* line holds `v` constant the
- * same way.
- */
-export function sectionAxisAndOffset(
-  projection: OrthoProjection,
-  orientation: "horizontal" | "vertical",
-  u: number,
-  v: number,
-): { axis: "x" | "y" | "z"; offset: number } {
-  if (projection === "front") {
-    return orientation === "vertical" ? { axis: "x", offset: u } : { axis: "y", offset: v };
-  }
-  if (projection === "top") {
-    return orientation === "vertical" ? { axis: "x", offset: u } : { axis: "z", offset: v };
-  }
-  // "right"
-  return orientation === "vertical" ? { axis: "y", offset: u } : { axis: "z", offset: v };
-}
-
-/**
- * Which direction the cutting-plane line's own sighting arrows should point, in
- * `sourceView`'s local screen space — `+1` means increasing local X (rightward) for a
- * vertical cut line, or increasing local screen Y (downward, since screen Y runs opposite
- * the un-normalised `v` register — see `runCreateSectionView`'s own `v = originY + (height
- * - localScreenPosition)` inversion) for a horizontal one.
- *
- * ISO 128-3's own convention: the arrows point in the direction of sight for the resulting
- * section — i.e. toward the kept material. Derived from the same per-projection axis
- * mapping `sectionAxisAndOffset` uses above: each (projection, orientation) pair maps its
- * local coordinate to its world axis with a scale factor `S` of exactly `+1` now for
- * every one of them (no projection-dependent sign flip left — `sectionAxisAndOffset`'s own
- * note explains why), so "which local direction moves toward the kept side" is exactly
- * `keepPositiveSide ? 1 : -1`, flipped once more for the horizontal case's own screen-Y
- * inversion. `orientation`/`keepPositiveSide` are the only inputs that still matter.
- */
-export function sectionArrowSign(orientation: "horizontal" | "vertical", keepPositiveSide: boolean): 1 | -1 {
-  if (orientation === "vertical") {
-    return keepPositiveSide ? 1 : -1;
-  }
-  return keepPositiveSide ? -1 : 1;
 }
 
 function asCuttable(shape: unknown) {
@@ -519,36 +423,6 @@ function halfSpaceBox(axis: "x" | "y" | "z", offset: number, keepPositiveSide: b
  * offset is measured along it. */
 const AXIS_PLANE: Record<"x" | "y" | "z", PlaneName> = { x: "YZ", y: "ZX", z: "XY" };
 
-/** Every `DrawingProjectionKind` a Section view's own camera can land on — i.e. every one
- * except `"iso"`, which is also exactly replicad's own `ProjectionPlane` string union, so
- * this is what actually gets passed to `drawProjection` below. */
-export type SectionCameraKind = Exclude<DrawingProjectionKind, "iso">;
-
-/**
- * Which of replicad's six axis-aligned cameras a Section view's own camera should use.
- *
- * A section view must look *straight at* the newly exposed cut face — not reuse its
- * source view's own direction — or that face projects edge-on as a line instead of a
- * fillable area (easy to get wrong: cutting a Front view's vertical line still feels like
- * it should stay "front", but the cut face there has normal X, which is perpendicular to
- * Front's own view direction Y, so looking along Y again shows that face edge-on). The
- * camera instead looks *along the cut axis itself*, from whichever side has the kept
- * material, toward the cut: keeping the positive side means viewing from further along
- * the positive axis back toward the cut (e.g. a positive-X cut is viewed by "right", which
- * looks in the −X direction); keeping the negative side flips to the opposite named plane.
- */
-export function sectionViewCamera(axis: "x" | "y" | "z", keepPositiveSide: boolean): SectionCameraKind {
-  const byAxis: Record<"x" | "y" | "z", [SectionCameraKind, SectionCameraKind]> = {
-    x: ["right", "left"],
-    y: ["front", "back"],
-    // A positive-Z cut is viewed from *below* looking up (replicad's own "bottom" camera
-    // looks in the +Z direction) — the kept upper material's cut face faces down.
-    z: ["bottom", "top"],
-  };
-  const [positive, negative] = byAxis[axis];
-  return keepPositiveSide ? positive : negative;
-}
-
 export interface SectionGeometry extends ProjectedGeometry {
   /** SVG path `d` strings for the newly exposed cut face(s)' own outline — fill these with
    * a hatch pattern (`DrawingSheet.tsx`'s `<pattern>` fill) per ISO 128-3. Empty when the
@@ -558,7 +432,7 @@ export interface SectionGeometry extends ProjectedGeometry {
 
 /**
  * Cuts `shape` with a world-space half-space and projects what remains — from a camera
- * chosen to look straight at the cut (`sectionViewCamera`), with the newly exposed face(s)'
+ * chosen to look straight at the cut (`sectionAxes`), with the newly exposed face(s)'
  * own outline additionally traced for hatching. Faces are found via `FaceFinder().inPlane`
  * on the *cut* solid (only the boolean cut itself creates them, so this always runs after
  * `cut`), each re-projected from the same camera and folded into the same `minX`/`minY`
@@ -572,9 +446,8 @@ export interface SectionGeometry extends ProjectedGeometry {
  * corners still read as curves rather than facets. */
 const HATCH_WIRE_SAMPLES = 48;
 
-/** Projects one closed wire to a 2D SVG subpath ("M...Z") using the same camera basis
- * `drawProjection` itself resolves a named plane to (`lookFromPlane`'s cameras all sit at
- * the world origin, so `point · axis` alone matches its real projector with no extra
+/** Projects one closed wire to a 2D SVG subpath ("M...Z") using the same camera
+ * `drawProjection` gets (`cameraFor`'s all sit at the world origin, so `point · axis` alone matches its real projector with no extra
  * offset math needed) — kept in the same `minX`/`minY`-shifted origin as the view's own
  * visible/hidden edges so the fill lands exactly under the outline it belongs to. */
 function projectWireOutline(wire: Wire, camera: ProjectionCamera, minX: number, minY: number): string {
@@ -583,7 +456,8 @@ function projectWireOutline(wire: Wire, camera: ProjectionCamera, minX: number, 
     const point = wire.pointAt(i / HATCH_WIRE_SAMPLES);
     const x = point.dot(camera.xAxis) - minX;
     const y = point.dot(camera.yAxis) - minY;
-    segments.push(`${i === 0 ? "M" : "L"} ${x} ${y}`);
+    // Y down, like the paths `toSVGPaths` makes of the outline.
+    segments.push(`${i === 0 ? "M" : "L"} ${x} ${-y}`);
   }
   return `${segments.join(" ")} Z`;
 }
@@ -602,10 +476,10 @@ function faceHatchPath(face: Face, camera: ProjectionCamera, minX: number, minY:
 
 function cutAndProjectSection(
   { shape, parts }: { shape: AnyShape; parts?: AssembledModel["parts"] },
-  axis: "x" | "y" | "z",
-  offset: number,
-  keepPositiveSide: boolean,
+  source: ViewAxes,
+  cut: SectionCut,
 ): SectionGeometry {
+  const { axis, offset, keepPositiveSide } = cut;
   // 10x the shape's own largest dimension (plus a flat margin) safely clears it from every
   // direction without the precision loss `halfSpaceBox`'s own doc comment describes.
   const partBounds = shape.boundingBox;
@@ -613,7 +487,8 @@ function cutAndProjectSection(
 
   const tool = halfSpaceBox(axis, offset, keepPositiveSide, toolSize);
   const cutShape = (shape as unknown as { cut: (tool: unknown) => AnyShape }).cut(tool);
-  const camera = sectionViewCamera(axis, keepPositiveSide);
+  const axes = sectionAxes(source, cut);
+  const camera = cameraFor(axes);
 
   const { visible, hidden } = drawProjection(cutShape, camera);
   const box = visible.boundingBox;
@@ -629,9 +504,8 @@ function cutAndProjectSection(
   // correct section rather than losing the section view entirely.
   let hatchPaths: string[] = [];
   try {
-    const cameraAxes = lookFromPlane(camera);
     const hatchFaces = new FaceFinder().inPlane(AXIS_PLANE[axis], offset).find(cutShape);
-    hatchPaths = hatchFaces.map((face) => faceHatchPath(face, cameraAxes, minX, minY));
+    hatchPaths = hatchFaces.map((face) => faceHatchPath(face, camera, minX, minY));
   } catch {
     hatchPaths = [];
   }
@@ -644,25 +518,19 @@ function cutAndProjectSection(
     originX: minX,
     originY: minY,
     hatchPaths,
-    itemMap: itemMapFor(
-      parts,
-      camera,
-      { originX: minX, originY: minY, width, height },
-      { axis, offset, keepPositiveSide },
-    ),
+    itemMap: parts && buildItemMap(parts, axes, { originX: minX, originY: minY, width, height }, cut),
   };
 }
 
 export async function rebuildAndProjectSection(
   document: CadDocument,
   sketches: Record<string, Sketch>,
-  axis: "x" | "y" | "z",
-  offset: number,
-  keepPositiveSide: boolean,
+  source: ViewAxes,
+  cut: SectionCut,
   assembled?: AssembledModel,
 ): Promise<SectionGeometry | null> {
   await initKernel();
   const built = rebuildPartShape(document, sketches, assembled);
   if (!built) return null;
-  return cutAndProjectSection(built, axis, offset, keepPositiveSide);
+  return cutAndProjectSection(built, source, cut);
 }

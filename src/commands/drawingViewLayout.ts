@@ -300,9 +300,8 @@ export function alignmentLinkFor(
   if (view.kind === "section" && view.section) {
     const parent = source(view.section.sourceViewId);
     if (!parent) return null;
-    return view.section.orientation === "vertical"
-      ? { axis: "y", coordinate: parent.y, sourceId: parent.id }
-      : { axis: "x", coordinate: parent.x, sourceId: parent.id };
+    const axis = view.section.orientation === "vertical" ? "y" : "x";
+    return { axis, coordinate: parent[axis] + sectionOffset(view, parent, axis), sourceId: parent.id };
   }
   if (view.kind === "auxiliary" && view.auxiliaryOf) {
     const parent = source(view.auxiliaryOf.sourceViewId);
@@ -324,6 +323,17 @@ export function alignmentLinkFor(
       : { axis: "y", coordinate: front.y, sourceId: front.id };
   }
   return null;
+}
+
+/** How far a section's middle lies from its source's for the two to line up: what is left of
+ * the model can be shorter than the whole. Sections from before v0.41.0, told by their missing
+ * `baseProjection`, were turned some other way than their source. */
+function sectionOffset(view: DrawingViewData, parent: DrawingViewData, axis: "x" | "y"): number {
+  const middle = ({ originX, originY, width, height }: DrawingViewData) =>
+    axis === "x" ? (originX ?? NaN) + width / 2 : -(originY ?? NaN) - height / 2;
+  const offset = view.section?.baseProjection ? (middle(view) - middle(parent)) * view.scale : 0;
+  // The kernel's bounds are good to about a millionth.
+  return Number.isFinite(offset) ? Math.round(offset * 1e4) / 1e4 : 0;
 }
 
 /** The link as it applies right now — absent when the user has deliberately unlinked the
@@ -363,7 +373,8 @@ export function moveAlignedViews(
       if (positions.has(candidate.id)) continue;
       const target = alignmentTargetFor(candidate, views);
       if (!target || target.sourceId !== sourceId) continue;
-      positions.set(candidate.id, { ...candidate, [target.axis]: source[target.axis] });
+      const offset = target.coordinate - views.find((view) => view.id === sourceId)![target.axis];
+      positions.set(candidate.id, { ...candidate, [target.axis]: source[target.axis] + offset });
       queue.push(candidate.id);
     }
   }

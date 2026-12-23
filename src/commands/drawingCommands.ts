@@ -3,6 +3,7 @@ import { billOfMaterials, placeParts, type BomLine } from "@/assembly/parts";
 import { assembleModel, loadAssemblyParts } from "@/commands/assemblySource";
 import { reattachBalloons } from "@/commands/balloons";
 import {
+  alignmentLinkFor,
   DEFAULT_PROJECTION_METHOD,
   clampBrokenBand,
   clampCropRegion,
@@ -18,17 +19,22 @@ import {
   rebuildAndProjectAuxiliary,
   rebuildAndProjectPart,
   rebuildAndProjectSection,
-  sectionAxisAndOffset,
-  sectionViewCamera,
   type AuxiliaryTiltAxis,
-  type OrthoProjection,
 } from "@/kernel/drawingProjection";
 import { viewsMatchSource } from "@/kernel/drawingStaleness";
 import { contentHash } from "@/kernel/rebuildCache";
+import {
+  cutThroughLine,
+  directionName,
+  hasOldViewDirections,
+  sectionAxes,
+  viewAxes,
+} from "@/kernel/viewAxes";
 import type { PointEntity, Sketch } from "@/sketch/types";
 import { useDocumentStore } from "@/state/documentStore";
 import { useDrawingToolStore } from "@/state/drawingToolStore";
 import { useGeometryStore } from "@/state/geometryStore";
+import { withDrawingViewPositions } from "@/state/drawingViewMovement";
 import { useWorkspaceStore } from "@/state/workspaceStore";
 import type {
   CadDocument,
@@ -38,6 +44,8 @@ import type {
   ScreenAxis,
   StandardProjectionKind,
 } from "@/types/document";
+
+import { refreshViews } from "./refreshDrawingViews";
 
 /**
  * Drawing-only commands: Insert Model View and Update Views.
@@ -59,6 +67,13 @@ function captureDrawingCommand(): () => boolean {
     useGeometryStore.getState().showToast("Drawing command cancelled because the drawing changed");
     return false;
   };
+}
+
+/** Views made now would not fit the ones an old drawing still has. */
+function needsUpdateFirst(sheet: DrawingSheetData): boolean {
+  if (!hasOldViewDirections(sheet)) return false;
+  useGeometryStore.getState().showToast("This drawing is from an older version — run Update Views first", 6000);
+  return true;
 }
 
 /** Picks a saved Part or Assembly file, projects every direction (cheap — `rebuildAndProjectPart`
@@ -117,11 +132,18 @@ export function runPlaceModelView(direction: StandardProjectionKind): void {
   const method = existingMethod ?? DEFAULT_PROJECTION_METHOD;
   const geometry = { front: { ...picker.views[direction], scale: 1 } };
   // Every direction's real projected size, for `layoutInitialViews`'s room reservation —
-  // whichever ones the user adds later via Projected View use these exact labels/sizes
-  // (`runCreateProjectedView` re-projects the same seven directions), so reserving space
+  // whichever ones the user adds later via Projected View unfold from the chosen direction
+  // and have these sizes, so reserving space
   // for them now means the group never has to shift once they actually appear.
+  const { front, right, iso } = picker.views;
+  const model = [front.width, front.height, right.width];
+  const extent = (axis: readonly number[]) => axis.reduce((sum, part, i) => sum + Math.abs(part) * model[i]!, 0);
   const roomSizes = Object.fromEntries(
-    (Object.keys(picker.views) as StandardProjectionKind[]).map((key) => [key, { ...picker.views[key], scale: 1 }]),
+    (Object.keys(picker.views) as StandardProjectionKind[]).map((key) => {
+      const { xAxis, yAxis } = viewAxes(key, direction);
+      const size = key === "iso" ? iso : { width: extent(xAxis), height: extent(yAxis) };
+      return [key, { width: size.width, height: size.height, scale: 1 }];
+    }),
   );
 
   useDocumentStore.getState().setDrawingSheet({
@@ -129,6 +151,7 @@ export function runPlaceModelView(direction: StandardProjectionKind): void {
     sourceStamp: picker.sourceStamp,
     sourceContentHash: picker.sourceContentHash,
     views: layoutInitialViews(geometry, method, roomSizes),
+    mainDirection: direction,
     projectionMethod: method,
     items: picker.items,
   });
@@ -258,7 +281,7 @@ export async function runUpdateViews(): Promise<void> {
     // indicator for the honest case of a part file merely re-saved without changing.
     // Views of an assembly drawn before balloons existed are redrawn once to allow them.
     const canBeNumbered = !partDocument.assembly || current?.views.every((view) => view.itemMap || (view.kind && view.kind !== "standard"));
-    if (current && hasStandardViews && canBeNumbered && viewsMatchSource(current.sourceContentHash, onDiskHash)) {
+    if (current && hasStandardViews && canBeNumbered && !hasOldViewDirections(current) && viewsMatchSource(current.sourceContentHash, onDiskHash)) {
       const sourceStamp = path ? (await statAtPath(path)) ?? undefined : undefined;
       if (!isCurrent()) return;
       useDocumentStore.getState().setDrawingSheet({ ...current, sourcePart: linkedPart, sourceStamp });
@@ -267,70 +290,47 @@ export async function runUpdateViews(): Promise<void> {
     }
 
     showToast("Updating views…", 15000);
-    const projected = await rebuildAndProjectPart(partDocument, sketches, modelOf(source));
-    if (!projected) {
+    const sheet = document.drawing;
+    if (!sheet) return;
+    const refreshed = await refreshViews(sheet, { document: partDocument, sketches, assembled: modelOf(source) });
+    if (!refreshed) {
       showToast(`${label} has no geometry to project`, 5000);
       return;
     }
-
-    const sheet = document.drawing;
-    if (!sheet) return;
-
-    // No derived view (Section/Detail/Auxiliary/Crop/Broken) is a plain re-projection of
-    // `view.projection` — a section is a *cut* solid, an auxiliary a tilted re-projection,
-    // and detail/crop/broken are 2D derivations of another view's own cache. Blanket-
-    // refreshing them from `projected.views` here would silently replace any of them with
-    // the wrong geometry. They keep their last-computed cache until recreated by their own
-    // tool (auxiliary could be refreshed via `rebuildAndProjectAuxiliary`; that wiring is a
-    // deliberate later step, not an oversight).
-    const refreshed = sheet.views.map((view) => {
-      if (view.kind && view.kind !== "standard") return view;
-      // Safe: only a "standard" view reaches here, and those are always created with one
-      // of `StandardProjectionKind`'s own values (see `layoutInitialViews`/
-      // `repositionStandardViews` in `drawingViewLayout.ts`).
-      const next = projected.views[view.projection as StandardProjectionKind];
-      return {
-        ...view,
-        visiblePaths: next.visiblePaths,
-        hiddenPaths: next.hiddenPaths,
-        width: next.width,
-        height: next.height,
-        originX: next.originX,
-        originY: next.originY,
-        threadPaths: next.threadPaths,
-        holeTargets: next.holeTargets,
-        itemMap: next.itemMap,
-      };
-    });
+    const placed = withDrawingViewPositions(sheet, refreshed.views);
 
     // Re-stamp the part file we just re-projected from: the new cache matches what is on
     // disk *now*, so the out-of-date indicator clears the moment the views are refreshed.
     const sourceStamp = path ? (await statAtPath(path)) ?? undefined : undefined;
     if (!isCurrent()) return;
     useDocumentStore.getState().setDrawingSheet({
-      ...sheet,
+      ...placed,
       ...refreshedPartsList(sheet, source),
-      balloons: sheet.balloons && reattachBalloons(sheet.balloons, refreshed),
-      views: refreshed,
+      balloons: placed.balloons && reattachBalloons(placed.balloons, refreshed.views),
+      mainDirection: refreshed.mainDirection,
       sourcePart: linkedPart,
       sourceStamp,
       sourceContentHash: onDiskHash,
     });
-    showToast("Views updated");
+    if (hasOldViewDirections(sheet)) {
+      showToast("Views now face the right way — check the dimensions and details on them", 9000);
+    } else {
+      showToast("Views updated");
+    }
   } catch (error) {
     showToast(`Update Views failed: ${error instanceof Error ? error.message : "unknown error"}`, 6000);
   }
 }
 
 /**
- * Creates a Section view from `sourceView` (a Front/Top/Right standard view —
- * `SectionOverlay.tsx` is what restricts the pick to those) by cutting the referenced part
+ * Creates a Section view from `sourceView` (a standard view that looks straight at the
+ * model — `isSquareView` is what restricts the pick to those) by cutting the referenced part
  * along a world-space plane derived from where the cut line sits.
  *
  * `localScreenPosition` is the cut line's position in `sourceView`'s own rendered
  * (screen, Y-down, unscaled) space — `SectionOverlay.tsx` owns the interactive line the
  * user actually dragged; this only needs its final value to convert once into a world
- * offset via `sectionAxisAndOffset`. Re-reads the source part the same way Update Views
+ * plane via `cutThroughLine`. Re-reads the source part the same way Update Views
  * does, since a section cut needs the real kernel shape, not the cached 2D paths.
  */
 export async function runCreateSectionView(
@@ -343,7 +343,7 @@ export async function runCreateSectionView(
   const isCurrent = captureDrawingCommand();
   const { document } = useDocumentStore.getState();
   const sourcePart = document.drawing?.sourcePart;
-  if (!sourcePart) return;
+  if (!document.drawing || !sourcePart || needsUpdateFirst(document.drawing)) return;
 
   try {
     const source = await readSourcePart(sourcePart, `Pick ${sourcePart.fileName} again to create the section view`);
@@ -351,19 +351,18 @@ export async function runCreateSectionView(
 
     const originX = sourceView.originX ?? 0;
     const originY = sourceView.originY ?? 0;
-    // `sectionAxisAndOffset` wants the raw (u, v) register `projectOne` produced (Y-up,
-    // un-normalised) — undo the screen-space flip and add the view's own origin back in.
-    const u = originX + localScreenPosition;
-    const v = originY + (sourceView.height - localScreenPosition);
-    const { axis, offset } = sectionAxisAndOffset(sourceView.projection as OrthoProjection, orientation, u, v);
+    // Along the view's own axes: undo the screen's Y-down and add the view's origin back in.
+    const at =
+      orientation === "vertical" ? originX + localScreenPosition : originY + sourceView.height - localScreenPosition;
+    const axes = viewAxes(sourceView.projection, document.drawing.mainDirection);
+    const cut = cutThroughLine(axes, { orientation, at, keepIncreasing: !flipped });
 
     showToast("Creating section view…", 15000);
     const projected = await rebuildAndProjectSection(
       source.document,
       source.sketches,
-      axis,
-      offset,
-      !flipped,
+      axes,
+      cut,
       modelOf(source),
     );
     if (!projected) {
@@ -380,7 +379,7 @@ export async function runCreateSectionView(
     const newView: DrawingViewData = {
       id: crypto.randomUUID(),
       label: `SECTION ${letter}-${letter}`,
-      projection: sectionViewCamera(axis, !flipped),
+      projection: directionName(sectionAxes(axes, cut)),
       kind: "section",
       ...positionDerivedView(
         sourceView,
@@ -397,15 +396,16 @@ export async function runCreateSectionView(
       hatchPaths: projected.hatchPaths,
       itemMap: projected.itemMap,
       section: {
-        axis,
-        offset,
-        keepPositiveSide: !flipped,
+        ...cut,
         sourceViewId: sourceView.id,
+        baseProjection: sourceView.projection as Exclude<StandardProjectionKind, "iso">,
         orientation,
         localScreenPosition,
         letter,
       },
     };
+    const link = alignmentLinkFor(newView, sheet.views);
+    if (link) newView[link.axis] = link.coordinate;
 
     if (!isCurrent()) return;
     useDocumentStore.getState().addDrawingView(newView, refreshedPartsList(sheet, source));
@@ -563,7 +563,8 @@ export async function runCreateAuxiliaryView(
   const isCurrent = captureDrawingCommand();
   const { document } = useDocumentStore.getState();
   const sourcePart = document.drawing?.sourcePart;
-  if (!sourcePart || sourceView.kind !== "standard" || sourceView.projection === "iso") return;
+  if (!document.drawing || !sourcePart || sourceView.kind !== "standard" || sourceView.projection === "iso") return;
+  if (needsUpdateFirst(document.drawing)) return;
 
   try {
     const source = await readSourcePart(sourcePart, `Pick ${sourcePart.fileName} again to create the auxiliary view`);
@@ -573,7 +574,7 @@ export async function runCreateAuxiliaryView(
     const projected = await rebuildAndProjectAuxiliary(
       source.document,
       source.sketches,
-      sourceView.projection as OrthoProjection,
+      viewAxes(sourceView.projection, document.drawing.mainDirection),
       tiltAxis,
       angle,
       modelOf(source),
@@ -635,14 +636,14 @@ export async function runCreateProjectedView(
   const isCurrent = captureDrawingCommand();
   const sheet = useDocumentStore.getState().document.drawing;
   const sourcePart = sheet?.sourcePart;
-  if (!sheet || !sourcePart || sourceView.kind !== "standard") return;
+  if (!sheet || !sourcePart || sourceView.kind !== "standard" || needsUpdateFirst(sheet)) return;
 
   try {
     const source = await readSourcePart(sourcePart, `Pick ${sourcePart.fileName} again to create the projected view`);
     if (!source || !isCurrent()) return;
 
     showToast("Creating projected view…", 15000);
-    const projected = await rebuildAndProjectPart(source.document, source.sketches, modelOf(source));
+    const projected = await rebuildAndProjectPart(source.document, source.sketches, modelOf(source), sheet.mainDirection);
     if (!projected) {
       showToast(`${source.label} has no geometry to project`, 5000);
       return;

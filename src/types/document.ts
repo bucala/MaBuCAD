@@ -251,7 +251,7 @@ export type DocumentKind = "part" | "assembly" | "drawing";
 export type StandardProjectionKind = "front" | "top" | "bottom" | "left" | "right" | "back" | "iso";
 
 /** A placed view's own camera — identical to `StandardProjectionKind` today (a Section
- * view's camera, chosen by `kernel/drawingProjection.ts`'s `sectionViewCamera` to look
+ * view's camera, chosen by `kernel/viewAxes.ts`'s `sectionAxes` to look
  * straight at the newly exposed cut face, always lands on one of that same axis-aligned
  * set). Kept as its own alias since a view's *camera* and a view's *place in the standard
  * six-view layout* are conceptually different things that only happen to share one set of
@@ -451,13 +451,14 @@ export interface DrawingViewData {
    * source-view-local, unscaled coordinate space `kernel/drawingGeometry.ts`'s
    * `viewVertices` uses), and `letter` is this section's own sequential designation
    * (A-A, B-B, C-C, …, one shared with the new section view's own "SECTION A-A" label).
-   * `keepPositiveSide` false keeps material on the axis's negative side instead
-   * (`drawing.section`'s "flip" toggle). */
+   * `keepPositiveSide` false keeps material on the axis's negative side instead.
+   * `baseProjection` is the source view's own, for when that view has been deleted. */
   section?: {
     axis: "x" | "y" | "z";
     offset: number;
     keepPositiveSide: boolean;
     sourceViewId: string;
+    baseProjection?: Exclude<StandardProjectionKind, "iso">;
     orientation: ScreenAxis;
     localScreenPosition: number;
     letter: string;
@@ -851,6 +852,10 @@ export interface DrawingSheetData {
    */
   sourceContentHash?: string;
   views: DrawingViewData[];
+  /** The side of the model the main ("front") view shows; the others unfold from it (see
+   * `kernel/viewAxes.ts`). Absent on a sheet with views from before v0.41.0, most of which
+   * face the wrong way until Update Views draws them again. */
+  mainDirection?: StandardProjectionKind;
   /** Absent means `"ISO-E"` — see `ProjectionMethod`'s own doc comment. Toggling this
    * re-lays out every placed `"standard"` view (see `commands/drawingViewLayout.ts`'s
    * `repositionStandardViews`) and is what the title block's projection-method symbol cell

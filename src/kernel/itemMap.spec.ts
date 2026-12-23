@@ -12,6 +12,7 @@ import { rebuildAndProjectAuxiliary, rebuildAndProjectPart, rebuildAndProjectSec
 import type { ProjectedGeometry } from "./drawingProjection";
 import { clearestSpot, itemAt } from "./itemMap";
 import { initKernel } from "./occ";
+import { viewAxes } from "./viewAxes";
 
 /** A 40 × 40 plate, z 0–10, with a 25 thick block standing on it, z 10–35, shifted 15 in x.
  * Both have a bore through the middle, which the samples below stay clear of. */
@@ -37,6 +38,12 @@ const seenAt = (view: DrawingViewData, fx: number, fy: number) =>
     0,
   )?.componentId;
 
+/** What is left of a cut to the right of `x`, seen from the cut. */
+const sectionAt = async (x: number, of: AssembledModel) => {
+  const cut = { axis: "x", offset: x, keepPositiveSide: true } as const;
+  return viewOf((await rebuildAndProjectSection(document, {}, viewAxes("front"), cut, of))!);
+};
+
 beforeAll(async () => {
   await initKernel();
   const meshes = { plate: await loadText(plateText(10)), block: await loadText(plateText(25)) };
@@ -60,9 +67,9 @@ describe("item map", () => {
     expect(front.width).toBeCloseTo(55, 3);
     const across = (view: DrawingViewData) => [0.1, 0.4, 0.9].map((f) => seenAt(view, f, 0.2));
     expect(across(front)).toEqual(["plate", "block", "block"]);
-    // From behind it is the plate that covers the block.
+    // From behind it is the plate that covers the block, now sticking out on the left.
     const back = viewOf(views.back);
-    expect(across(back)).toEqual(["plate", "plate", "block"]);
+    expect(across(back)).toEqual(["block", "plate", "plate"]);
     // Seen from the side, one lies above the other, 10 mm and 25 mm of 35.
     for (const [kind, geometry] of [["top", views.top], ["right", views.right]] as const) {
       const side = viewOf(geometry);
@@ -76,7 +83,7 @@ describe("item map", () => {
   });
 
   it("agrees with the outlines of a tilted view", async () => {
-    const view = viewOf((await rebuildAndProjectAuxiliary(document, {}, "front", "horizontal", 30, model))!);
+    const view = viewOf((await rebuildAndProjectAuxiliary(document, {}, viewAxes("front"), "horizontal", 30, model))!);
     for (const id of ["plate", "block"]) {
       const spot = clearestSpot(view, [id])!;
       expect(itemAt([view], spot, 0)?.componentId).toBe(id);
@@ -85,10 +92,10 @@ describe("item map", () => {
 
   it("sees what a section leaves, also where two parts touch", async () => {
     // Cut across both, 20 mm in: each still in its place, seen from the cut.
-    const both = viewOf((await rebuildAndProjectSection(document, {}, "x", 20, true, model))!);
+    const both = await sectionAt(20, model);
     for (const id of ["plate", "block"]) expect(clearestSpot(both, [id])?.componentId).toBe(id);
     // Past the end of the plate only the block is left.
-    const block = viewOf((await rebuildAndProjectSection(document, {}, "x", 45, true, model))!);
+    const block = await sectionAt(45, model);
     expect(clearestSpot(block, ["plate"])).toBeNull();
     expect(clearestSpot(block, ["block"])).not.toBeNull();
 
@@ -97,7 +104,7 @@ describe("item map", () => {
     const [plate] = model.parts;
     const beside = { ...plate!, componentId: "beside", transform: { ...plate!.transform, position: [40, 0, 0] as [number, number, number] } };
     const pair = { shape: assembleShape([plate!, beside]), parts: [plate!, beside] };
-    const wall = viewOf((await rebuildAndProjectSection(document, {}, "x", 5, true, pair))!);
+    const wall = await sectionAt(5, pair);
     expect([0.2, 0.5, 0.8].map((f) => seenAt(wall, f, 0.5))).toEqual(["plate", "plate", "plate"]);
   });
 

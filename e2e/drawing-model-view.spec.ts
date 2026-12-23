@@ -216,6 +216,9 @@ test("zoomed and panned drawing picks create real dimensions and view alignment 
   await page.getByTestId("ribbon").getByRole("tab", { name: "Drawing" }).click();
   await addProjectedView(page, front.id, "right", partPath);
   const right = (await savedSheet(page)).views.find((view) => view.projection === "right")!;
+  // Upright beside the front view, as high and level with it.
+  expect(right.height).toBeCloseTo(front.height, 4);
+  expect(right.y).toBe(front.y);
 
   await page.getByRole("button", { name: "Zoom out", exact: true }).click();
   await page.getByRole("button", { name: "Zoom out", exact: true }).click();

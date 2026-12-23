@@ -4,14 +4,14 @@ import { resolveTapDrill } from "@/data/holeResolution";
 import type { Sketch } from "@/sketch/types";
 import type { CadDocument, Feature } from "@/types/document";
 
-import { auxiliaryCamera, rebuildAndProjectAuxiliary, rebuildAndProjectPart } from "./drawingProjection";
+import { auxiliaryAxes, rebuildAndProjectAuxiliary, rebuildAndProjectPart } from "./drawingProjection";
 import { initKernel } from "./occ";
 import { __clearRebuildCacheForTesting } from "./rebuild";
+import { viewAxes } from "./viewAxes";
 
 /** A 20 mm block on the Front plane with one tapped Hole Wizard point at its centre — a
  * hole drilled along this app's own Front plane normal (world +Z) projects as a circle in
- * the drawing's own Front view (`APP_TO_REPLICAD_PLANE` in `drawingProjection.ts` maps that
- * to replicad's own `"bottom"` camera, which looks along Z). `seat` splices extra
+ * the drawing's own Front view, which looks along Z (`viewAxes.ts`). `seat` splices extra
  * parameters (a counterbore seat, …) into the hole feature. */
 function tappedHoleDocument(
   seat?: Feature["parameters"],
@@ -161,11 +161,11 @@ describe("auxiliary drawing projection", () => {
       __clearRebuildCacheForTesting();
       const { document, sketches } = tappedHoleDocument();
 
-      const base = auxiliaryCamera("front", "horizontal", 0).direction.toTuple();
-      const tilted = auxiliaryCamera("front", "horizontal", 30).direction.toTuple();
+      const base = auxiliaryAxes(viewAxes("front"), "horizontal", 0).direction;
+      const tilted = auxiliaryAxes(viewAxes("front"), "horizontal", 30).direction;
       expect(tilted).not.toEqual(base);
 
-      const projected = await rebuildAndProjectAuxiliary(document, sketches, "front", "horizontal", 30);
+      const projected = await rebuildAndProjectAuxiliary(document, sketches, viewAxes("front"), "horizontal", 30);
       expect(projected).not.toBeNull();
       expect(projected?.width).toBeGreaterThan(0);
       expect(projected?.height).toBeGreaterThan(0);

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Sketch } from "@/sketch/types";
 import type { CadDocument, Feature, StandardProjectionKind } from "@/types/document";
 
-import { rebuildAndProjectPart, sectionArrowSign, sectionAxisAndOffset } from "./drawingProjection";
+import { rebuildAndProjectPart } from "./drawingProjection";
 import { initKernel } from "./occ";
 import { __clearRebuildCacheForTesting } from "./rebuild";
 
@@ -12,8 +12,8 @@ import { __clearRebuildCacheForTesting } from "./rebuild";
  * named projection cameras (`"front"|"top"|"bottom"|"left"|"right"|"back"`) are a fixed,
  * Z-up rig (its own doc comment: Front looks down world −Y, Top down world −Z, Right down
  * world −X) that has nothing to do with this app's own Y-up `REFERENCE_PLANES` (Front's
- * normal is world +Z, Top's is world +Y, Right's is world +X). Before `drawingProjection.ts`
- * gained `APP_TO_REPLICAD_PLANE`, a feature built on this app's Top plane projected edge-on
+ * normal is world +Z, Top's is world +Y, Right's is world +X). When the views used
+ * those names directly, a feature built on this app's Top plane projected edge-on
  * under replicad's own `"top"` camera and only showed up correctly under its `"front"`/
  * `"back"` — i.e. it appeared in this app's *Front* drawing view, not its *Top* one. These
  * specs build a hole on each reference plane in turn and assert it lands as a circle in the
@@ -110,22 +110,4 @@ describe("drawing projection: Front/Top/Right views match REFERENCE_PLANES, not 
       30_000,
     );
   }
-});
-
-describe("sectionAxisAndOffset / sectionArrowSign: every (projection, orientation) is a bare, unflipped axis", () => {
-  it("maps each view's own (u, v) straight onto its world axis with no sign flip", () => {
-    expect(sectionAxisAndOffset("front", "vertical", 7, 3)).toEqual({ axis: "x", offset: 7 });
-    expect(sectionAxisAndOffset("front", "horizontal", 7, 3)).toEqual({ axis: "y", offset: 3 });
-    expect(sectionAxisAndOffset("top", "vertical", 7, 3)).toEqual({ axis: "x", offset: 7 });
-    expect(sectionAxisAndOffset("top", "horizontal", 7, 3)).toEqual({ axis: "z", offset: 3 });
-    expect(sectionAxisAndOffset("right", "vertical", 7, 3)).toEqual({ axis: "y", offset: 7 });
-    expect(sectionAxisAndOffset("right", "horizontal", 7, 3)).toEqual({ axis: "z", offset: 3 });
-  });
-
-  it("is projection-independent now that every axis mapping shares one sign convention", () => {
-    expect(sectionArrowSign("vertical", true)).toBe(1);
-    expect(sectionArrowSign("vertical", false)).toBe(-1);
-    expect(sectionArrowSign("horizontal", true)).toBe(-1);
-    expect(sectionArrowSign("horizontal", false)).toBe(1);
-  });
 });

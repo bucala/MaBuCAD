@@ -171,6 +171,7 @@ describe("drawing source workflow", () => {
       ...sheet,
       sourcePart: { fileName: "existing.mabucad", path: openPath },
       sourceContentHash: contentHash(text),
+      mainDirection: "front",
       views,
     });
 

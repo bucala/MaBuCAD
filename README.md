@@ -489,6 +489,7 @@ src/
   assembly/mates.ts           Document mates and picked faces -> solver input
   assembly/parts.ts           Placed parts and the bill of materials
   commands/balloons.ts        Item numbers on assembly drawings
+  kernel/viewAxes.ts          Which way each drawing view and section looks
   kernel/itemMap.ts           Which component is seen where in a view
   kernel/assemblyShape.ts     Whole-assembly shape: export and overlap checks
   kernel/occ.ts               Lazy OpenCASCADE WebAssembly boot

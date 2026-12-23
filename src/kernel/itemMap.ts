@@ -3,6 +3,7 @@ import { transformToMatrix } from "@/assembly/transforms";
 import type { DrawingItemMap, DrawingViewData } from "@/types/document";
 
 import { isViewPointVisible, sheetPointToView, viewPointToSheet, type Point } from "./drawingGeometry";
+import type { SectionCut, Vector, ViewAxes } from "./viewAxes";
 
 /**
  * Which component is seen where in a projected view of an assembly.
@@ -11,22 +12,6 @@ import { isViewPointVisible, sheetPointToView, viewPointToSheet, type Point } fr
  * of the same view with component numbers for colours, drawn from the parts' meshes with
  * the nearest surface winning, so a covered part never claims the spot of the one before it.
  */
-
-type Vector = [number, number, number];
-
-/** The view's own axes in world space; `direction` points from the model to the viewer. */
-export interface ViewAxes {
-  xAxis: Vector;
-  yAxis: Vector;
-  direction: Vector;
-}
-
-/** The half of the model a section has cut away. */
-export interface SectionCut {
-  axis: "x" | "y" | "z";
-  offset: number;
-  keepPositiveSide: boolean;
-}
 
 /** Cells along the longer side of a view. */
 const RESOLUTION = 320;

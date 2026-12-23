@@ -256,6 +256,7 @@ export const sk: Record<string, string> = {
   "drawing.print": "Tlačiť / PDF",
   "drawing.print.title": "Vytlačiť hárok alebo ho uložiť do PDF v skutočnej veľkosti",
   "drawing.showing": "Zobrazuje sa",
+  "drawing.oldDirectionsTitle": "Výkres je zo staršej verzie, ktorá kreslila niektoré pohľady z nesprávnej strany — Aktualizovať pohľady ich nakreslí znova. Potom skontrolujte kóty a detaily na nich.",
   "drawing.viewsStaleTitle": "Referovaný diel sa zmenil od projektovania týchto pohľadov — Aktualizovať pohľady ich prepočíta z aktuálnej geometrie.",
   "drawing.empty": "Vložením pohľadu na model zobrazíte premietnuté pohľady uloženého dielu.",
   "drawing.edit-resources": "Upraviť rámiky a titulné bloky",
